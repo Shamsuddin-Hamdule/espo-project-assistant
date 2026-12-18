@@ -525,6 +525,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       </button>
                     )}
                   </div>
+                  {/^https?:\/\/ais-(dev|pre)-/i.test((config.assistantAiProxyUrl || '').trim()) && (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                      This is a private AI Studio preview URL (<span className="font-mono">ais-dev</span> / <span className="font-mono">ais-pre</span>). External EspoCRM browsers will get <strong>Failed to fetch</strong> because it blocks unauthenticated cross-origin calls. Use your published/public server URL instead.
+                    </p>
+                  )}
                   <label className="flex items-center gap-2 cursor-pointer text-[11px] text-slate-700">
                     <input
                       type="checkbox"

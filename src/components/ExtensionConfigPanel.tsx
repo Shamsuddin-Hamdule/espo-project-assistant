@@ -549,6 +549,11 @@ export const ExtensionConfigPanel: React.FC<ExtensionConfigPanelProps> = ({
                   <p className="text-[11px] text-slate-500">
                     Seeds EspoCRM&apos;s global setting on install so users do not configure it individually. Admins can update it anytime in <span className="font-mono">Administration → CRM Assistant</span>.
                   </p>
+                  {/^https?:\/\/ais-(dev|pre)-/i.test((config.assistantAiProxyUrl ?? '').trim()) && (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                      This is a private AI Studio preview URL (<span className="font-mono">ais-dev</span> / <span className="font-mono">ais-pre</span>). External EspoCRM browsers will get <strong>Failed to fetch</strong> because it blocks unauthenticated cross-origin calls. Publish the app or deploy <span className="font-mono">server.ts</span> publicly and use that URL instead.
+                    </p>
+                  )}
                   <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700">
                     <input
                       type="checkbox"

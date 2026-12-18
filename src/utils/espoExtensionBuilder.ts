@@ -3154,7 +3154,12 @@ function buildEspoCrmAdminAssistantSettingsView(params: AdminAssistantSettingsPa
                 }
             }).catch((err) => {
                 this._statusKind = 'danger';
-                this._statusMsg = 'Could not reach ' + url + '/api/crm-assistant/health (' + (err && err.message ? err.message : 'network/CORS error') + ').';
+                const isPreviewHost = /^https?:\\/\\/ais-(dev|pre)-/i.test(url);
+                if (isPreviewHost) {
+                    this._statusMsg = 'That looks like a private AI Studio preview URL (ais-dev / ais-pre), which blocks cross-origin requests from EspoCRM. Publish the app or deploy this server to a public URL, then enter that public URL here.';
+                } else {
+                    this._statusMsg = 'Could not reach ' + url + '/api/crm-assistant/health (' + (err && err.message ? err.message : 'network/CORS error') + ').';
+                }
             }).finally(() => {
                 if (timer) clearTimeout(timer);
                 this._testing = false;
