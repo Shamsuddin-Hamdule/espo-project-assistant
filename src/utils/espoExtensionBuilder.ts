@@ -1828,10 +1828,11 @@ ${
   files.push({
     path: `files/client/custom/src/views/${kebabModule}/${projectPanelKebab}/list.js`,
     language: 'javascript',
-    summary: `Adds a Timeline / Gantt view button and interactive portfolio schedule panel to the ${projectEntity} list view.`,
+    summary: `Adds a Projects Timeline / Gantt view button and interactive schedule panel to the ${projectEntity} list view.`,
     content: buildEspoTimelineListView({
       viewId: `custom:views/${kebabModule}/${projectPanelKebab}/list`,
       rendererId: `custom:views/${kebabModule}/timeline/renderer`,
+      mode: 'projects',
       projectEntity,
       taskEntity,
       completedStatus,
@@ -1849,6 +1850,7 @@ ${
     content: buildEspoTimelineListView({
       viewId: `custom:views/${kebabModule}/${taskPanelKebab}/list`,
       rendererId: `custom:views/${kebabModule}/timeline/renderer`,
+      mode: 'tasks',
       projectEntity,
       taskEntity,
       completedStatus,
@@ -1878,8 +1880,14 @@ ${
         afterRender() {
             super.afterRender();
             this.mountQuickAssignBar();
-            this.mountViewModeToggle();
-            this.applyViewMode();
+            try {
+                this.mountViewModeToggle();
+                this.applyViewMode();
+            } catch (_) {
+                // Always keep native relationship list visible if timeline toggle fails
+                this._viewMode = 'list';
+                this.$el.find('.list-container').css('display', '');
+            }
         }
 
         getEscFn() {
@@ -1933,7 +1941,10 @@ ${
                 $(btn).toggleClass('btn-primary', active).toggleClass('btn-default', !active);
             });
             this.$el.find('.task-timeline-refresh').toggle(isTimeline);
-            this.$el.find('.list-container').toggle(!isTimeline);
+            const $listContainer = this.$el.find('.list-container');
+            if ($listContainer.length > 0) {
+                $listContainer.css('display', isTimeline ? 'none' : '');
+            }
             const $wrap = this.$el.find('.project-timeline-wrap');
             $wrap.toggle(isTimeline);
             if (isTimeline) {
@@ -1954,11 +1965,11 @@ ${
             }
             const $wrap = this.$el.find('.project-timeline-wrap');
             if ($wrap.length && !Array.isArray(this._timelineTasks)) {
-                $wrap.html('<div style="padding:18px;font-size:12px;opacity:0.7;">Loading timeline...</div>');
+                $wrap.html('<div style="padding:18px;font-size:12px;opacity:0.7;">Loading ${safeTaskPlural.toLowerCase()} timeline...</div>');
             }
             this._loadingTimeline = true;
-            return Espo.Ajax.getRequest('${taskEntity}', {
-                maxSize: 200,
+            this._timelineError = '';
+            return TimelineRenderer.fetchAllPaginated('${taskEntity}', {
                 orderBy: 'dueDate',
                 order: 'asc',
                 where: [{
@@ -1966,15 +1977,16 @@ ${
                     attribute: 'projectId',
                     value: this.model.id,
                 }],
-            }).then((res) => {
-                this._timelineTasks = Array.isArray(res && res.list) ? res.list : [];
-            }).catch(() => {
+            }, 500).then((list) => {
+                this._timelineTasks = Array.isArray(list) ? list : [];
+            }).catch((err) => {
                 const listView = typeof this.getView === 'function' ? this.getView('list') : null;
                 const coll = (listView && listView.collection) || this.collection;
-                if (coll && Array.isArray(coll.models)) {
+                if (coll && Array.isArray(coll.models) && coll.models.length > 0) {
                     this._timelineTasks = coll.models.map((m) => (m && typeof m.toJSON === 'function' ? m.toJSON() : m));
                 } else {
                     this._timelineTasks = [];
+                    this._timelineError = (err && err.message) ? String(err.message) : 'Could not load timeline tasks.';
                 }
             }).finally(() => {
                 this._loadingTimeline = false;
@@ -1987,6 +1999,10 @@ ${
         renderTimeline() {
             const $wrap = this.$el.find('.project-timeline-wrap');
             if (!$wrap.length) return;
+            if (this._timelineError) {
+                $wrap.html('<div class="alert alert-warning" style="font-size:12px;margin:0;">' + this.getEscFn()(this._timelineError) + '</div>');
+                return;
+            }
             const proj = {
                 id: this.model.id,
                 name: this.model.get('name') || '${safeProjectSingular}',
@@ -2727,8 +2743,150 @@ function buildEspoTimelineRendererModule(params: TimelineRendererParams): string
         );
     }
 
+    async function fetchAllPaginated(entity, baseParams, maxTotal) {
+        const pageSize = 100;
+        const limitTotal = Number.isFinite(maxTotal) && maxTotal > 0 ? Math.min(maxTotal, 1000) : 500;
+        const out = [];
+        let offset = 0;
+
+        while (out.length < limitTotal) {
+            const size = Math.min(pageSize, limitTotal - out.length);
+            const params = Object.assign({}, baseParams || {}, {
+                maxSize: size,
+                offset: offset,
+            });
+            const res = await Espo.Ajax.getRequest(entity, params);
+            const list = Array.isArray(res && res.list) ? res.list : [];
+            for (let i = 0; i < list.length; i++) {
+                out.push(list[i]);
+            }
+            const total = res && typeof res.total === 'number' ? res.total : null;
+            if (list.length < size) break;
+            offset += list.length;
+            if (total !== null && offset >= total) break;
+        }
+
+        return out;
+    }
+
+    function renderProjectTimelineHtml(opts) {
+        const projects = Array.isArray(opts.projects) ? opts.projects : [];
+        const projectEntity = opts.projectEntity || 'Project';
+        const esc = typeof opts.esc === 'function' ? opts.esc : (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+        if (projects.length === 0) {
+            return '<div style="border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;background:var(--panel-bg,#ffffff);padding:28px;text-align:center;font-size:13px;opacity:0.75;">No projects to display on the timeline yet.</div>';
+        }
+
+        const todayIso = getTodayIso();
+        const todayMs = Date.parse(todayIso + 'T00:00:00Z');
+
+        const ranges = projects.map((p) => {
+            const endMs = parseDay(p.targetEndDate) ?? parseDay(p.launchDate) ?? (todayMs + 14 * DAY_MS);
+            const startMs = parseDay(p.startDate) ?? (endMs - 14 * DAY_MS);
+            return {
+                project: p,
+                startMs: Math.min(startMs, endMs),
+                endMs: Math.max(startMs + DAY_MS, endMs),
+            };
+        });
+
+        const allPoints = [];
+        ranges.forEach((r) => {
+            allPoints.push(r.startMs, r.endMs);
+            const l = parseDay(r.project.launchDate);
+            if (l !== null) allPoints.push(l);
+        });
+
+        const rawMin = allPoints.length > 0 ? Math.min(...allPoints) : todayMs;
+        const rawMax = allPoints.length > 0 ? Math.max(...allPoints) : (rawMin + 30 * DAY_MS);
+        const minMs = rawMin - 2 * DAY_MS;
+        const maxMs = Math.max(rawMax + 2 * DAY_MS, minMs + 14 * DAY_MS);
+        const spanMs = Math.max(DAY_MS, maxMs - minMs);
+        const pctOf = (ms) => Math.max(0, Math.min(100, ((ms - minMs) / spanMs) * 100));
+
+        const tickCount = 6;
+        const ticks = [];
+        for (let i = 0; i <= tickCount; i++) {
+            const ms = minMs + (spanMs * i) / tickCount;
+            ticks.push({ ms, left: (i / tickCount) * 100, label: formatShort(ms) });
+        }
+
+        const todayPct = todayMs >= minMs && todayMs <= maxMs ? pctOf(todayMs) : null;
+        let tickHeadersHtml = '';
+        ticks.forEach((tk, idx) => {
+            const transform = idx === ticks.length - 1
+                ? 'transform:translateX(-100%);padding-right:8px;'
+                : (idx === 0 ? 'padding-left:8px;' : 'transform:translateX(-50%);');
+            tickHeadersHtml += '<span style="position:absolute;top:10px;left:' + tk.left.toFixed(2) + '%;white-space:nowrap;font-variant-numeric:tabular-nums;' + transform + '">' + esc(tk.label) + '</span>';
+        });
+
+        let rowsHtml = '';
+        ranges.forEach((r) => {
+            const p = r.project;
+            const status = String(p.status || '');
+            const isDone = status === 'Completed';
+            const endIso = p.targetEndDate ? String(p.targetEndDate).slice(0, 10) : '';
+            const isOverdue = !isDone && Boolean(endIso) && endIso < todayIso;
+            const isActive = status === 'Active';
+            const leftPct = pctOf(r.startMs);
+            const widthPct = Math.max(3, Math.min(100 - leftPct, pctOf(r.endMs) - leftPct));
+            const barBg = isDone ? '#10b981' : (isOverdue ? '#f43f5e' : (isActive ? '#2563eb' : '#94a3b8'));
+            const progress = Number(p.progress || 0);
+            const totalTasks = Number(p.totalTasks || 0);
+            const completedTasks = Number(p.completedTasks || 0);
+            const sub = (p.assignedUserName || 'Unassigned') + (totalTasks > 0 ? (' · ' + completedTasks + '/' + totalTasks + ' tasks') : '');
+            const url = '#' + encodeURIComponent(projectEntity) + '/view/' + encodeURIComponent(p.id || '');
+
+            let gridHtml = '';
+            for (let i = 1; i < ticks.length - 1; i++) {
+                gridHtml += '<div style="position:absolute;top:0;bottom:0;left:' + ticks[i].left.toFixed(2) + '%;border-left:1px solid var(--panel-border-color,#f1f5f9);pointer-events:none;"></div>';
+            }
+            if (todayPct !== null) {
+                gridHtml += '<div title="Today" style="position:absolute;top:0;bottom:0;left:' + todayPct.toFixed(2) + '%;border-left:1px dashed rgba(59,130,246,0.75);pointer-events:none;"></div>';
+            }
+
+            rowsHtml +=
+                '<div style="display:flex;align-items:center;border-top:1px solid var(--panel-border-color,#f1f5f9);">' +
+                    '<div style="width:250px;flex-shrink:0;padding:9px 12px;border-right:1px solid var(--panel-border-color,#e2e8f0);min-width:0;">' +
+                        '<a href="' + url + '" style="display:block;text-decoration:none;min-width:0;">' +
+                            '<div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-color,#0f172a);">' + esc(p.name) + '</div>' +
+                            '<div style="font-size:11px;opacity:0.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text-color,#475569);">' + esc(sub) + '</div>' +
+                        '</a>' +
+                    '</div>' +
+                    '<div style="flex:1;position:relative;height:44px;">' +
+                        gridHtml +
+                        '<a href="' + url + '" title="' + esc(p.name) + ' (' + esc(formatShort(r.startMs)) + ' – ' + esc(formatShort(r.endMs)) + ')" style="position:absolute;top:50%;left:' + leftPct.toFixed(2) + '%;width:' + widthPct.toFixed(2) + '%;transform:translateY(-50%);height:24px;border-radius:4px;padding:0 8px;background:' + barBg + ';color:#ffffff;font-size:11px;font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:6px;overflow:hidden;text-decoration:none;box-shadow:0 1px 2px rgba(15,23,42,0.12);">' +
+                            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(p.name) + '</span>' +
+                            '<span style="font-size:10px;opacity:0.9;flex-shrink:0;font-variant-numeric:tabular-nums;">' + progress + '%</span>' +
+                        '</a>' +
+                    '</div>' +
+                '</div>';
+        });
+
+        return (
+            '<div style="overflow-x:auto;">' +
+                '<div style="min-width:720px;border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;background:var(--panel-bg,#ffffff);overflow:hidden;">' +
+                    '<div style="display:flex;border-bottom:1px solid var(--panel-border-color,#e2e8f0);background:var(--panel-heading-bg,rgba(148,163,184,0.08));font-size:11px;font-weight:600;opacity:0.85;">' +
+                        '<div style="width:250px;flex-shrink:0;padding:10px 12px;border-right:1px solid var(--panel-border-color,#e2e8f0);">Project / Lead</div>' +
+                        '<div style="flex:1;position:relative;height:36px;">' + tickHeadersHtml + '</div>' +
+                    '</div>' +
+                    '<div style="position:relative;">' + rowsHtml + '</div>' +
+                    '<div style="padding:9px 12px;background:var(--panel-heading-bg,rgba(148,163,184,0.08));border-top:1px solid var(--panel-border-color,#e2e8f0);display:flex;flex-wrap:wrap;align-items:center;gap:14px;font-size:11px;opacity:0.9;">' +
+                        '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#10b981;display:inline-block;"></span>Completed</span>' +
+                        '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#2563eb;display:inline-block;"></span>Active</span>' +
+                        '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#94a3b8;display:inline-block;"></span>Planning / On Hold</span>' +
+                        '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#f43f5e;display:inline-block;"></span>Past Target</span>' +
+                    '</div>' +
+                '</div>' +
+            '</div>'
+        );
+    }
+
     return {
         renderTimelineHtml,
+        renderProjectTimelineHtml,
+        fetchAllPaginated,
     };
 });
 `;
@@ -2737,6 +2895,7 @@ function buildEspoTimelineRendererModule(params: TimelineRendererParams): string
 interface TimelineListViewParams {
   viewId: string;
   rendererId: string;
+  mode: 'projects' | 'tasks';
   projectEntity: string;
   taskEntity: string;
   completedStatus: string;
@@ -2750,6 +2909,10 @@ function buildEspoTimelineListView(params: TimelineListViewParams): string {
   const safeCompleted = params.completedStatus.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const safeProjPlural = params.projectLabelPlural.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const safeTaskPlural = params.taskLabelPlural.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const isProjectsMode = params.mode === 'projects';
+  const btnLabel = isProjectsMode ? `${safeProjPlural} Timeline` : 'Timeline';
+  const panelTitle = isProjectsMode ? `${safeProjPlural} Timeline` : `${safeTaskPlural} Timeline`;
+  const aclTarget = isProjectsMode ? params.projectEntity : params.taskEntity;
 
   return `define('${params.viewId}', ['views/list', '${params.rendererId}'], (ListView, TimelineRenderer) => {
     return class extends ListView {
@@ -2761,13 +2924,14 @@ function buildEspoTimelineListView(params: TimelineListViewParams): string {
             this._timelineProjectId = '${params.defaultProjectFilter}';
             this._hideCompleted = false;
             this._loadingTimeline = false;
+            this._timelineError = '';
 
             const btn = {
                 action: 'timeline',
-                html: '<span class="fas fa-stream fa-sm" style="margin-right:4px;"></span>Timeline',
+                html: '<span class="fas fa-stream fa-sm" style="margin-right:4px;"></span>${btnLabel}',
                 style: 'default',
                 acl: 'read',
-                aclScope: '${params.taskEntity}',
+                aclScope: '${aclTarget}',
             };
             if (typeof this.addMenuItem === 'function') {
                 this.addMenuItem('buttons', btn);
@@ -2802,18 +2966,18 @@ function buildEspoTimelineListView(params: TimelineListViewParams): string {
 
         unmountTimelinePanel() {
             this.$el.find('.espo-list-timeline-panel').hide();
-            this.$el.find('.list-container, .search-container').show();
+            this.$el.find('.list-container, .search-container').css('display', '');
         }
 
         mountTimelinePanel() {
-            this.$el.find('.list-container, .search-container').hide();
+            this.$el.find('.list-container, .search-container').css('display', 'none');
             let $panel = this.$el.find('.espo-list-timeline-panel');
             if ($panel.length === 0) {
                 $panel = $(
                     '<div class="espo-list-timeline-panel" style="margin-top:8px;">' +
                         '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;margin-bottom:10px;background:var(--panel-bg,#ffffff);border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;">' +
                             '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">' +
-                                '<strong style="font-size:14px;"><span class="fas fa-stream" style="margin-right:6px;color:#2563eb;"></span>${safeTaskPlural} Timeline</strong>' +
+                                '<strong style="font-size:14px;"><span class="fas fa-stream" style="margin-right:6px;color:#2563eb;"></span>${panelTitle}</strong>' +
                                 '<select class="form-control input-sm timeline-project-filter" style="width:auto;min-width:190px;">' +
                                     '<option value="all">All ${safeProjPlural}</option>' +
                                 '</select>' +
@@ -2858,16 +3022,26 @@ function buildEspoTimelineListView(params: TimelineListViewParams): string {
         loadTimelineData() {
             if (this._loadingTimeline) return;
             this._loadingTimeline = true;
+            this._timelineError = '';
             const $body = this.$el.find('.espo-list-timeline-body');
-            if ($body.length && this._timelineTasks.length === 0) {
-                $body.html('<div style="padding:20px;font-size:13px;opacity:0.7;">Loading ${safeProjPlural.toLowerCase()} timeline...</div>');
+            if ($body.length && this._timelineTasks.length === 0 && this._timelineProjects.length === 0) {
+                $body.html('<div style="padding:20px;font-size:13px;opacity:0.7;">Loading timeline...</div>');
             }
-            Promise.all([
-                Espo.Ajax.getRequest('${params.projectEntity}', { maxSize: 100, orderBy: 'name', order: 'asc' }).catch(() => ({ list: [] })),
-                Espo.Ajax.getRequest('${params.taskEntity}', { maxSize: 250, orderBy: 'dueDate', order: 'asc' }).catch(() => ({ list: [] })),
-            ]).then(([projRes, taskRes]) => {
-                this._timelineProjects = Array.isArray(projRes && projRes.list) ? projRes.list : [];
-                this._timelineTasks = Array.isArray(taskRes && taskRes.list) ? taskRes.list : [];
+            const projPromise = TimelineRenderer.fetchAllPaginated('${params.projectEntity}', {
+                orderBy: 'name',
+                order: 'asc',
+            }, 300);
+            const taskPromise = TimelineRenderer.fetchAllPaginated('${params.taskEntity}', {
+                orderBy: 'dueDate',
+                order: 'asc',
+            }, 500);
+            Promise.allSettled([projPromise, taskPromise]).then(([projRes, taskRes]) => {
+                this._timelineProjects = projRes.status === 'fulfilled' ? projRes.value : [];
+                this._timelineTasks = taskRes.status === 'fulfilled' ? taskRes.value : [];
+                if (${isProjectsMode ? 'projRes' : 'taskRes'}.status === 'rejected') {
+                    const err = (${isProjectsMode ? 'projRes' : 'taskRes'}).reason;
+                    this._timelineError = (err && err.message) ? String(err.message) : 'Failed to load timeline records. Check your role permissions.';
+                }
             }).finally(() => {
                 this._loadingTimeline = false;
                 if (!this.isRemoved() && this._timelineOpen) {
@@ -2892,17 +3066,35 @@ function buildEspoTimelineListView(params: TimelineListViewParams): string {
         renderTimelineBody() {
             const $body = this.$el.find('.espo-list-timeline-body');
             if (!$body.length) return;
+            const esc = (v) => this.getHelper().escapeString(String(v ?? ''));
+            if (this._timelineError) {
+                $body.html('<div class="alert alert-warning" style="font-size:13px;">' + esc(this._timelineError) + '</div>');
+                return;
+            }
             const projectsById = {};
             this._timelineProjects.forEach((p) => {
                 if (p && p.id) projectsById[p.id] = p;
             });
+
+            if (${isProjectsMode ? 'true' : 'false'} && this._timelineProjectId === 'all') {
+                const visibleProjects = this._timelineProjects.filter((p) => {
+                    if (this._hideCompleted && String(p.status || '') === 'Completed') return false;
+                    return true;
+                });
+                $body.html(TimelineRenderer.renderProjectTimelineHtml({
+                    projects: visibleProjects,
+                    projectEntity: '${params.projectEntity}',
+                    esc,
+                }));
+                return;
+            }
+
             const activeProject = this._timelineProjectId !== 'all' ? (projectsById[this._timelineProjectId] || null) : null;
             const filtered = this._timelineTasks.filter((t) => {
                 if (this._timelineProjectId !== 'all' && t.projectId !== this._timelineProjectId) return false;
                 if (this._hideCompleted && String(t.status || '') === '${safeCompleted}') return false;
                 return true;
             });
-            const esc = (v) => this.getHelper().escapeString(String(v ?? ''));
             $body.html(TimelineRenderer.renderTimelineHtml({
                 tasks: filtered,
                 projectsById,
