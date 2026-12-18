@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   Loader2,
+  MessageCircle,
   MessageSquare,
   Mic,
   Pencil,
@@ -67,6 +68,7 @@ interface AssistantDrawerProps {
   ) => CrmRecord;
   onUpdateConfig: (next: ExtensionConfig) => void;
   onExportZip: () => Promise<void> | void;
+  onOpenWhatsApp?: () => void;
 }
 
 interface ActionLog {
@@ -192,6 +194,7 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
   onAddCrmRecord,
   onUpdateConfig,
   onExportZip,
+  onOpenWhatsApp,
 }) => {
 const DEFAULT_ASSISTANT_NAME = 'Atlas';
 const ASSISTANT_NAME_KEY = 'espoproject_assistant_name';
@@ -1558,6 +1561,17 @@ const ASSISTANT_NAMED_KEY = 'espoproject_assistant_named';
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                {onOpenWhatsApp && (
+                  <button
+                    type="button"
+                    onClick={onOpenWhatsApp}
+                    title="Connect my WhatsApp to chat with assistant on WhatsApp"
+                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1700,15 +1714,27 @@ const ASSISTANT_NAMED_KEY = 'espoproject_assistant_named';
 
             {messages.length === 0 ? (
               <div className="space-y-4">
-                <div className="bg-white border border-slate-200 rounded-md p-4">
-                  <p className="text-sm font-medium text-slate-900">
-                    {assistantName} · Full control via text or voice
-                  </p>
-                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                    Acting as <strong className="text-slate-900">{actingUser.roleLabel}</strong>. Ask me
-                    to manage projects, tasks, CRM Accounts/Leads, team members, documents,
-                    stream updates, or Extension Builder settings and .zip exports.
-                  </p>
+                <div className="bg-white border border-slate-200 rounded-md p-4 space-y-2.5">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">
+                      {assistantName} · Full control via text or voice
+                    </p>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                      Acting as <strong className="text-slate-900">{actingUser.roleLabel}</strong>. Ask me
+                      to manage projects, tasks, CRM Accounts/Leads, team members, documents,
+                      stream updates, or Extension Builder settings and .zip exports.
+                    </p>
+                  </div>
+                  {onOpenWhatsApp && (
+                    <button
+                      type="button"
+                      onClick={onOpenWhatsApp}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      Connect My WhatsApp
+                    </button>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">

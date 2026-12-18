@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Download } from 'lucide-react';
+import { Check, Cloud, Download, RefreshCw, Wand2 } from 'lucide-react';
 import {
   DEFAULT_EXTENSION_CONFIG,
   INITIAL_CRM_RECORDS,
@@ -11,11 +11,13 @@ import {
 } from './data/initialWorkspace';
 import {
   CrmRecord,
+  EspoConnectionConfig,
   ExtensionConfig,
   ProjectDoc,
   ProjectRecord,
   ProjectStreamEntry,
   ProjectTask,
+  ProjectTemplate,
   RelatedEntityType,
   TeamMember,
 } from './types/espo';
@@ -25,10 +27,13 @@ import { ExtensionConfigPanel } from './components/ExtensionConfigPanel';
 import { PackageInspector } from './components/PackageInspector';
 import { InstallGuide } from './components/InstallGuide';
 import { AssistantDrawer, StudioTab } from './components/AssistantDrawer';
+import { SetupWizardModal } from './components/SetupWizardModal';
+import { WhatsAppConnectModal } from './components/WhatsAppConnectModal';
 
 type ActiveTab = StudioTab;
 
 const STORAGE_KEY = 'espoproject_studio_state_v1';
+const CONNECTION_STORAGE_KEY = 'espoproject_crm_connection_v1';
 
 interface StoredState {
   config: ExtensionConfig;
@@ -115,10 +120,46 @@ function loadInitialState(): Required<StoredState> {
   };
 }
 
+function loadInitialConnection(): EspoConnectionConfig {
+  try {
+    const raw = localStorage.getItem(CONNECTION_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<EspoConnectionConfig>;
+      return {
+        baseUrl: parsed.baseUrl || '',
+        apiKey: parsed.apiKey || '',
+        authMode: parsed.authMode === 'basic' ? 'basic' : 'apiKey',
+        username: parsed.username || '',
+        password: '',
+        autoSyncEdits: Boolean(parsed.autoSyncEdits),
+        lastSyncedAt: parsed.lastSyncedAt,
+        connectedUser: parsed.connectedUser,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    baseUrl: '',
+    apiKey: '',
+    authMode: 'apiKey',
+    autoSyncEdits: false,
+  };
+}
+
+function addDaysIso(startIso: string, offsetDays: number): string {
+  const base = new Date(startIso ? `${startIso}T00:00:00Z` : Date.now());
+  if (Number.isNaN(base.getTime())) return new Date().toISOString().slice(0, 10);
+  base.setUTCDate(base.getUTCDate() + offsetDays);
+  return base.toISOString().slice(0, 10);
+}
+
 export default function App() {
   const initial = useMemo(() => loadInitialState(), []);
+  const initialConnection = useMemo(() => loadInitialConnection(), []);
   const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
   const [config, setConfig] = useState<ExtensionConfig>(initial.config);
+  const [connection, setConnection] = useState<EspoConnectionConfig>(initialConnection);
   const [projects, setProjects] = useState<ProjectRecord[]>(initial.projects);
   const [tasks, setTasks] = useState<ProjectTask[]>(initial.tasks);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(initial.teamMembers);
@@ -131,6 +172,9 @@ export default function App() {
   const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [whatsappOpen, setWhatsappOpen] = useState(false);
+  const [syncingQuick, setSyncingQuick] = useState(false);
 
   const showToast = (message: string) => {
     setToastMessage(message);
@@ -158,6 +202,129 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [config, projects, tasks, teamMembers, docs, streamEntries, crmRecords]);
+
+  useEffect(() => {
+    try {
+      const toStore: EspoConnectionConfig = {
+        ...connection,
+        password: '',
+      };
+      localStorage.setItem(CONNECTION_STORAGE_KEY, JSON.stringify(toStore));
+    } catch {
+      // ignore storage errors
+    }
+  }, [connection]);
+
+  const isLiveConnected = Boolean(connection.baseUrl && (connection.apiKey || (connection.username && connection.password)));
+
+  const handleTestEspoConnection = async (conn: EspoConnectionConfig) => {
+    const res = await fetch('/api/espocrm/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(conn),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Connection test failed.');
+    }
+    return data as {
+      ok: boolean;
+      user?: { name?: string };
+      detectedProjectEntity?: string;
+      detectedTaskEntity?: string;
+      entityCount?: number;
+    };
+  };
+
+  const handleTestConnectionNormalized = async (conn: EspoConnectionConfig) => {
+    const data = await handleTestEspoConnection(conn);
+    return {
+      ok: data.ok,
+      userName: data.user?.name,
+      detectedProjectEntity: data.detectedProjectEntity,
+      detectedTaskEntity: data.detectedTaskEntity,
+      entityCount: data.entityCount,
+    };
+  };
+
+  const handlePullFromEspo = async (
+    conn: EspoConnectionConfig,
+    overrideConfig?: ExtensionConfig
+  ) => {
+    const activeCfg = overrideConfig ?? config;
+    const res = await fetch('/api/espocrm/pull', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        connection: conn,
+        projectEntity: activeCfg.projectEntityName || 'Project',
+        taskEntity: activeCfg.taskEntityName || 'ProjectTask',
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to pull data from EspoCRM.');
+    }
+    if (Array.isArray(data.teamMembers) && data.teamMembers.length > 0) {
+      setTeamMembers(data.teamMembers);
+    }
+    if (Array.isArray(data.crmRecords)) {
+      setCrmRecords(data.crmRecords);
+    }
+    if (Array.isArray(data.projects)) {
+      const nextProjects = hydrateProjectCollaborators(data.projects, data.tasks || []);
+      setProjects(nextProjects);
+      if (nextProjects[0]?.id) {
+        setSelectedProjectId(nextProjects[0].id);
+      }
+    }
+    if (Array.isArray(data.tasks)) {
+      setTasks(data.tasks);
+    }
+    if (Array.isArray(data.streamEntries) && data.streamEntries.length > 0) {
+      setStreamEntries(data.streamEntries);
+    }
+    setDocs([]);
+    showToast(`Synced ${data.counts?.projects ?? 0} projects from live EspoCRM`);
+    return {
+      projects: data.counts?.projects ?? 0,
+      tasks: data.counts?.tasks ?? 0,
+      teamMembers: data.counts?.teamMembers ?? 0,
+      crmRecords: data.counts?.crmRecords ?? 0,
+      warnings: data.warnings ?? [],
+    };
+  };
+
+  const pushToEspoBackground = async (
+    operation: 'create' | 'update' | 'delete',
+    entityType: string,
+    recordId?: string,
+    payload?: Record<string, unknown>,
+    onCreatedId?: (remoteId: string) => void
+  ) => {
+    if (!isLiveConnected || !connection.autoSyncEdits) return;
+    try {
+      const res = await fetch('/api/espocrm/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          connection,
+          operation,
+          entityType,
+          recordId,
+          payload,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && operation === 'create' && data.record?.id && onCreatedId) {
+        onCreatedId(String(data.record.id));
+      } else if (!res.ok) {
+        showToast(`EspoCRM sync warning: ${data.error || 'Push failed'}`);
+      }
+    } catch {
+      // Keep local workspace smooth even if transient network error occurs
+    }
+  };
 
   const generatedFiles = useMemo(() => buildEspoExtensionFiles(config), [config]);
 
@@ -230,6 +397,28 @@ export default function App() {
       `Created ${config.projectLabelSingular.toLowerCase()} "${next.name}".`
     );
     showToast(`Created ${config.projectLabelSingular.toLowerCase()} "${next.name}"`);
+    void pushToEspoBackground(
+      'create',
+      config.projectEntityName || 'Project',
+      undefined,
+      {
+        name: next.name,
+        status: next.status,
+        priority: next.priority,
+        startDate: next.startDate,
+        targetEndDate: next.targetEndDate,
+        launchDate: next.launchDate,
+        description: next.description,
+        assignedUserId: next.assignedUserId || undefined,
+        parentType: next.parentType,
+        parentId: next.parentId,
+      },
+      (remoteId) => {
+        setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, id: remoteId } : p)));
+        setTasks((prev) => prev.map((t) => (t.projectId === id ? { ...t, projectId: remoteId } : t)));
+        setSelectedProjectId((curr) => (curr === id ? remoteId : curr));
+      }
+    );
     return id;
   };
 
@@ -248,6 +437,18 @@ export default function App() {
     );
     if (patch.name) {
       showToast(`Updated "${patch.name}"`);
+    }
+    if (!id.startsWith('prj-')) {
+      void pushToEspoBackground('update', config.projectEntityName || 'Project', id, {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+        ...(patch.targetEndDate !== undefined ? { targetEndDate: patch.targetEndDate } : {}),
+        ...(patch.launchDate !== undefined ? { launchDate: patch.launchDate } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.assignedUserId !== undefined ? { assignedUserId: patch.assignedUserId } : {}),
+      });
     }
   };
 
@@ -321,11 +522,52 @@ export default function App() {
     } else {
       showToast(`Added "${next.name}"`);
     }
+    if (!next.projectId.startsWith('prj-')) {
+      void pushToEspoBackground(
+        'create',
+        config.taskEntityName || 'ProjectTask',
+        undefined,
+        {
+          name: next.name,
+          status: next.status,
+          priority: next.priority,
+          projectId: next.projectId,
+          assignedUserId: next.assignedUserId || undefined,
+          dueDate: next.dueDate || undefined,
+          startDate: next.startDate || undefined,
+          estimatedHours: next.estimatedHours,
+          loggedHours: next.loggedHours,
+          isBillable: next.isBillable,
+          hourlyRate: next.hourlyRate,
+          isMilestone: next.isMilestone,
+          description: next.description,
+        },
+        (remoteId) => {
+          setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, id: remoteId } : t)));
+        }
+      );
+    }
   };
 
   const handleUpdateTask = (id: string, patch: Partial<ProjectTask>) => {
     const existing = tasks.find((t) => t.id === id);
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    if (!id.startsWith('tsk-')) {
+      void pushToEspoBackground('update', config.taskEntityName || 'ProjectTask', id, {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.assignedUserId !== undefined ? { assignedUserId: patch.assignedUserId } : {}),
+        ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+        ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+        ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
+        ...(patch.loggedHours !== undefined ? { loggedHours: patch.loggedHours } : {}),
+        ...(patch.isBillable !== undefined ? { isBillable: patch.isBillable } : {}),
+        ...(patch.hourlyRate !== undefined ? { hourlyRate: patch.hourlyRate } : {}),
+        ...(patch.isMilestone !== undefined ? { isMilestone: patch.isMilestone } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+      });
+    }
 
     if (!existing) return;
     const targetProjectId = patch.projectId ?? existing.projectId;
@@ -374,9 +616,57 @@ export default function App() {
   const handleDeleteTask = (id: string) => {
     const target = tasks.find((t) => t.id === id);
     setTasks((prev) => prev.filter((t) => t.id !== id));
+    if (!id.startsWith('tsk-')) {
+      void pushToEspoBackground('delete', config.taskEntityName || 'ProjectTask', id);
+    }
     if (target) {
       showToast(`Removed "${target.name}"`);
     }
+  };
+
+  const handleApplyTemplate = (template: ProjectTemplate, customName?: string) => {
+    const startIso = new Date().toISOString().slice(0, 10);
+    const endIso = addDaysIso(startIso, template.durationDays);
+    const leadId = teamMembers[0]?.id || '';
+    const lead = teamMembers[0];
+    const projectName = (customName || '').trim() || `${template.name} (${startIso.slice(5)})`;
+
+    const newProjectId = handleCreateProject({
+      name: projectName,
+      status: template.defaultStatus,
+      priority: template.defaultPriority,
+      startDate: startIso,
+      targetEndDate: endIso,
+      launchDate: addDaysIso(endIso, 2),
+      assignedUserId: leadId,
+      team: lead?.team || 'Product Delivery',
+      description: template.description,
+    });
+
+    template.tasks.forEach((tplTask, idx) => {
+      const assignee = teamMembers[idx % Math.max(1, teamMembers.length)]?.id || leadId;
+      const tStart = addDaysIso(startIso, tplTask.offsetDays);
+      const tDue = addDaysIso(tStart, Math.max(1, tplTask.durationDays));
+      handleCreateTask({
+        projectId: newProjectId,
+        name: tplTask.name,
+        status: config.taskStatuses[0] || 'Not Started',
+        priority: tplTask.priority,
+        assignedUserId: assignee,
+        startDate: tStart,
+        dueDate: tDue,
+        estimatedHours: tplTask.estimatedHours,
+        loggedHours: 0,
+        isBillable: tplTask.isBillable ?? true,
+        hourlyRate: tplTask.hourlyRate ?? config.defaultHourlyRate ?? 150,
+        isMilestone: Boolean(tplTask.isMilestone),
+        description: tplTask.description,
+      });
+    });
+
+    setActiveTab('workspace');
+    setSelectedProjectId(newProjectId);
+    showToast(`Created "${projectName}" from template (${template.tasks.length} tasks)`);
   };
 
   const handleAddMember = (member: Omit<TeamMember, 'id'>) => {
@@ -481,8 +771,41 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="shrink-0">
+          {/* Zone 3: Live Sync / Wizard + Export */}
+          <div className="shrink-0 flex items-center gap-2">
+            {isLiveConnected && (
+              <button
+                type="button"
+                disabled={syncingQuick}
+                onClick={async () => {
+                  setSyncingQuick(true);
+                  try {
+                    await handlePullFromEspo(connection);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Sync failed');
+                  } finally {
+                    setSyncingQuick(false);
+                  }
+                }}
+                title={`Sync now with ${connection.baseUrl}`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingQuick ? 'animate-spin' : ''}`} />
+                Sync CRM
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setWizardOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isLiveConnected ? (
+                <Cloud className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5 text-blue-600" />
+              )}
+              {isLiveConnected ? 'Live CRM' : 'Setup Wizard'}
+            </button>
             <button
               type="button"
               onClick={handleDownloadZip}
@@ -530,6 +853,7 @@ export default function App() {
             onDeleteDoc={handleDeleteDoc}
             onAddStreamPost={handleAddStreamPost}
             onAddCrmRecord={handleAddCrmRecord}
+            onApplyTemplate={handleApplyTemplate}
           />
         )}
 
@@ -545,7 +869,11 @@ export default function App() {
         {activeTab === 'files' && <PackageInspector files={generatedFiles} />}
 
         {activeTab === 'guide' && (
-          <InstallGuide config={config} onDownloadZip={handleDownloadZip} />
+          <InstallGuide
+            config={config}
+            onDownloadZip={handleDownloadZip}
+            onOpenWizard={() => setWizardOpen(true)}
+          />
         )}
       </div>
 
@@ -560,6 +888,73 @@ export default function App() {
           <span>{toastMessage}</span>
         </div>
       )}
+
+      {/* Setup Wizard & Live EspoCRM Sync */}
+      <SetupWizardModal
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        config={config}
+        onUpdateConfig={setConfig}
+        connection={connection}
+        onUpdateConnection={setConnection}
+        onTestConnection={handleTestConnectionNormalized}
+        onPullFromEspo={handlePullFromEspo}
+        onDisconnect={() => {
+          setConnection({
+            baseUrl: '',
+            apiKey: '',
+            authMode: 'apiKey',
+            autoSyncEdits: false,
+          });
+          localStorage.removeItem(CONNECTION_STORAGE_KEY);
+          showToast('Disconnected live EspoCRM session');
+        }}
+        onApplyTemplate={handleApplyTemplate}
+        onDownloadZip={handleDownloadZip}
+        onOpenWhatsApp={() => setWhatsappOpen(true)}
+      />
+
+      {/* Connect My WhatsApp Bridge */}
+      <WhatsAppConnectModal
+        open={whatsappOpen}
+        onClose={() => setWhatsappOpen(false)}
+        assistantName={(() => {
+          try {
+            return localStorage.getItem('espoproject_assistant_name')?.trim() || 'Atlas';
+          } catch {
+            return 'Atlas';
+          }
+        })()}
+        config={config}
+        onUpdateConfig={setConfig}
+        connection={connection}
+        workspaceSnapshot={{
+          activeTab,
+          selectedProjectId,
+          projects: projects.map((p) => ({
+            id: p.id,
+            name: p.name,
+            status: p.status,
+            priority: p.priority,
+            startDate: p.startDate,
+            targetEndDate: p.targetEndDate,
+            launchDate: p.launchDate,
+            parentType: p.parentType,
+            parentName: p.parentName,
+          })),
+          tasks: tasks.map((t) => ({
+            id: t.id,
+            projectId: t.projectId,
+            name: t.name,
+            status: t.status,
+            priority: t.priority,
+            dueDate: t.dueDate,
+            estimatedHours: t.estimatedHours,
+            loggedHours: t.loggedHours,
+          })),
+          crmRecords,
+        }}
+      />
 
       {/* Chat & Voice Assistant */}
       <AssistantDrawer
@@ -592,6 +987,7 @@ export default function App() {
         onAddCrmRecord={handleAddCrmRecord}
         onUpdateConfig={setConfig}
         onExportZip={handleDownloadZip}
+        onOpenWhatsApp={() => setWhatsappOpen(true)}
       />
     </div>
   );

@@ -59,6 +59,13 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
   const enableActivityPosts = rawConfig.enableActivityPosts ?? true;
   const enableParentLink = rawConfig.enableParentLink ?? true;
   const enableCrmAssistant = rawConfig.enableCrmAssistant ?? true;
+  const enableMilestones = rawConfig.enableMilestones ?? true;
+  const enableTimeTracking = rawConfig.enableTimeTracking ?? true;
+  const defaultHourlyRate = Number.isFinite(rawConfig.defaultHourlyRate)
+    ? Math.max(0, Number(rawConfig.defaultHourlyRate))
+    : 150;
+  const assistantAiProxyUrl = (rawConfig.assistantAiProxyUrl || '').trim().replace(/\/+$/, '');
+  const assistantAllowUserOverride = Boolean(rawConfig.assistantAllowUserOverride);
   const parentEntityTypes =
     Array.isArray(rawConfig.parentEntityTypes) && rawConfig.parentEntityTypes.length > 0
       ? rawConfig.parentEntityTypes
@@ -232,6 +239,38 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
       default: 0,
       readOnly: rawConfig.enableProgressHook,
     },
+    ...(enableMilestones
+      ? {
+          milestoneCount: {
+            type: 'int',
+            min: 0,
+            default: 0,
+            readOnly: rawConfig.enableProgressHook,
+          },
+          completedMilestones: {
+            type: 'int',
+            min: 0,
+            default: 0,
+            readOnly: rawConfig.enableProgressHook,
+          },
+        }
+      : {}),
+    ...(enableTimeTracking
+      ? {
+          totalLoggedHours: {
+            type: 'float',
+            min: 0,
+            default: 0,
+            readOnly: rawConfig.enableProgressHook,
+          },
+          totalBillableAmount: {
+            type: 'float',
+            min: 0,
+            default: 0,
+            readOnly: rawConfig.enableProgressHook,
+          },
+        }
+      : {}),
     description: {
       type: 'text',
     },
@@ -403,6 +442,9 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
             Urgent: 'danger',
           },
         },
+        startDate: {
+          type: 'date',
+        },
         dueDate: {
           type: 'date',
         },
@@ -410,6 +452,32 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
           type: 'float',
           min: 0,
         },
+        ...(enableMilestones
+          ? {
+              isMilestone: {
+                type: 'bool',
+                default: false,
+              },
+            }
+          : {}),
+        ...(enableTimeTracking
+          ? {
+              loggedHours: {
+                type: 'float',
+                min: 0,
+                default: 0,
+              },
+              isBillable: {
+                type: 'bool',
+                default: true,
+              },
+              hourlyRate: {
+                type: 'float',
+                min: 0,
+                default: defaultHourlyRate,
+              },
+            }
+          : {}),
         description: {
           type: 'text',
         },
@@ -598,6 +666,9 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
     summary: `Configures ${projectEntity} UI, Kanban board, Collaborators filter, Documents panel, and Task sub-panel.`,
     content: prettyJson({
       controller: 'controllers/record',
+      views: {
+        list: `custom:views/${kebabModule}/${projectPanelKebab}/list`,
+      },
       iconClass: 'fas fa-folder-open',
       color: '#2563eb',
       kanbanViewMode: rawConfig.enableKanban,
@@ -655,6 +726,9 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
 
   const taskClientDefs: Record<string, unknown> = {
     controller: 'controllers/record',
+    views: {
+      list: `custom:views/${kebabModule}/${taskPanelKebab}/list`,
+    },
     iconClass: 'fas fa-tasks',
     color: '#0284c7',
     kanbanViewMode: rawConfig.enableKanban,
@@ -754,6 +828,12 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
           [{ name: 'progress' }, { name: 'totalTasks' }],
           [{ name: 'openTasks' }, { name: 'completedTasks' }],
           [{ name: 'overdueTasks' }, { name: 'totalEstimatedHours' }],
+          ...(enableMilestones
+            ? [[{ name: 'milestoneCount' }, { name: 'completedMilestones' }]]
+            : []),
+          ...(enableTimeTracking
+            ? [[{ name: 'totalLoggedHours' }, { name: 'totalBillableAmount' }]]
+            : []),
         ],
       },
       {
@@ -854,22 +934,30 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
   });
 
   // 9. Layouts for ProjectTask
+  const taskDetailRows: unknown[] = [
+    [{ name: 'name', fullWidth: true }],
+    [{ name: 'project' }, { name: 'assignedUser' }],
+    [{ name: 'status' }, { name: 'priority' }],
+    [{ name: 'startDate' }, { name: 'dueDate' }],
+    [{ name: 'estimatedHours' }, enableMilestones ? { name: 'isMilestone' } : false],
+  ];
+  if (enableTimeTracking) {
+    taskDetailRows.push([{ name: 'loggedHours' }, { name: 'isBillable' }]);
+    taskDetailRows.push([{ name: 'hourlyRate' }, { name: 'teams' }]);
+  } else {
+    taskDetailRows.push([{ name: 'teams' }, false]);
+  }
+  taskDetailRows.push([{ name: 'description', fullWidth: true }]);
+  taskDetailRows.push([{ name: 'attachments', fullWidth: true }]);
+
   files.push({
     path: `${basePath}/Resources/layouts/${taskEntity}/detail.json`,
     language: 'json',
-    summary: `Primary detail layout for ${taskEntity} with Project, Team Member assignment, and attachments.`,
+    summary: `Primary detail layout for ${taskEntity} with Project, Team Member assignment, milestones, time tracking, and attachments.`,
     content: prettyJson([
       {
         label: 'Overview',
-        rows: [
-          [{ name: 'name', fullWidth: true }],
-          [{ name: 'project' }, { name: 'assignedUser' }],
-          [{ name: 'status' }, { name: 'priority' }],
-          [{ name: 'dueDate' }, { name: 'estimatedHours' }],
-          [{ name: 'teams' }, false],
-          [{ name: 'description', fullWidth: true }],
-          [{ name: 'attachments', fullWidth: true }],
-        ],
+        rows: taskDetailRows,
       },
     ]),
   });
@@ -884,7 +972,11 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
           [{ name: 'name', fullWidth: true }],
           [{ name: 'project' }, { name: 'assignedUser' }],
           [{ name: 'status' }, { name: 'priority' }],
-          [{ name: 'dueDate' }, { name: 'estimatedHours' }],
+          [{ name: 'startDate' }, { name: 'dueDate' }],
+          [{ name: 'estimatedHours' }, enableMilestones ? { name: 'isMilestone' } : false],
+          ...(enableTimeTracking
+            ? [[{ name: 'loggedHours' }, { name: 'isBillable' }]]
+            : []),
           [{ name: 'teams' }, false],
           [{ name: 'description', fullWidth: true }],
         ],
@@ -966,6 +1058,18 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
         completedTasks: 'Completed Tasks',
         overdueTasks: 'Overdue Tasks',
         totalEstimatedHours: 'Planned Effort (Hours)',
+        ...(enableMilestones
+          ? {
+              milestoneCount: 'Milestones',
+              completedMilestones: 'Completed Milestones',
+            }
+          : {}),
+        ...(enableTimeTracking
+          ? {
+              totalLoggedHours: 'Logged Hours',
+              totalBillableAmount: 'Billable Total',
+            }
+          : {}),
         description: 'Description',
         attachments: 'Attachments',
         assignedUser: 'Project Lead',
@@ -1016,8 +1120,17 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
         name: 'Task Name',
         status: 'Status',
         priority: 'Priority',
+        startDate: 'Start Date',
         dueDate: 'Due Date',
         estimatedHours: 'Estimated Hours',
+        ...(enableMilestones ? { isMilestone: 'Milestone' } : {}),
+        ...(enableTimeTracking
+          ? {
+              loggedHours: 'Logged Hours',
+              isBillable: 'Billable',
+              hourlyRate: 'Hourly Rate',
+            }
+          : {}),
         description: 'Description',
         attachments: 'Attachments',
         project: rawConfig.projectLabelSingular || 'Project',
@@ -1397,9 +1510,13 @@ ${
             return;
         }
 
+        $selectFields = ['id', 'status', 'dueDate', 'estimatedHours'];
+        ${enableMilestones ? "$selectFields[] = 'isMilestone';" : ''}
+        ${enableTimeTracking ? "$selectFields[] = 'loggedHours';\n        $selectFields[] = 'isBillable';\n        $selectFields[] = 'hourlyRate';" : ''}
+
         $tasks = $this->entityManager
             ->getRDBRepository('${taskEntity}')
-            ->select(['id', 'status', 'dueDate', 'estimatedHours'])
+            ->select($selectFields)
             ->where(['projectId' => $projectId])
             ->find();
 
@@ -1408,6 +1525,10 @@ ${
         $completed = 0;
         $overdue = 0;
         $totalHours = 0.0;
+        $milestoneCount = 0;
+        $completedMilestones = 0;
+        $totalLoggedHours = 0.0;
+        $totalBillableAmount = 0.0;
         $today = date('Y-m-d');
 
         foreach ($tasks as $task) {
@@ -1432,18 +1553,48 @@ ${
             if (is_numeric($hours)) {
                 $totalHours += (float) $hours;
             }
+${
+  enableMilestones
+    ? `
+            if ($task->get('isMilestone')) {
+                $milestoneCount++;
+                if ($isCompleted) {
+                    $completedMilestones++;
+                }
+            }`
+    : ''
+}${
+  enableTimeTracking
+    ? `
+            $logged = $task->get('loggedHours');
+            if (is_numeric($logged)) {
+                $loggedFloat = (float) $logged;
+                $totalLoggedHours += $loggedFloat;
+                $isBillable = $task->get('isBillable');
+                if ($isBillable === null || (bool) $isBillable) {
+                    $rate = $task->get('hourlyRate');
+                    $effectiveRate = is_numeric($rate) ? (float) $rate : ${defaultHourlyRate.toFixed(2)};
+                    $totalBillableAmount += $loggedFloat * $effectiveRate;
+                }
+            }`
+    : ''
+}
         }
 
         $progress = $total > 0 ? (int) round(($completed / $total) * 100) : 0;
 
-        $project->set([
+        $updateData = [
             'totalTasks' => $total,
             'openTasks' => $open,
             'completedTasks' => $completed,
             'overdueTasks' => $overdue,
             'totalEstimatedHours' => round($totalHours, 2),
             'progress' => $progress,
-        ]);
+        ];
+        ${enableMilestones ? "$updateData['milestoneCount'] = $milestoneCount;\n        $updateData['completedMilestones'] = $completedMilestones;" : ''}
+        ${enableTimeTracking ? "$updateData['totalLoggedHours'] = round($totalLoggedHours, 2);\n        $updateData['totalBillableAmount'] = round($totalBillableAmount, 2);" : ''}
+
+        $project->set($updateData);
 
         $this->entityManager->saveEntity($project, [SaveOption::SILENT => true]);
     }
@@ -1654,27 +1805,206 @@ ${
     });
   }
 
-  // 12c. Frontend Relationship Panel on Project for Inline Task Creation & Assignment
+  // 12c. Shared Timeline / Gantt Renderer + Project/Task List Timeline + Project Tasks Panel Toggle
   const safeDefaultStatus = defaultStatus.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeCompletedStatus = completedStatus.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const safeProjectSingular = (rawConfig.projectLabelSingular || 'Project').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeProjectPlural = (rawConfig.projectLabelPlural || 'Projects').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const safeTaskSingular = (rawConfig.taskLabelSingular || 'Task').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeTaskPlural = (rawConfig.taskLabelPlural || 'Tasks').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+  files.push({
+    path: `files/client/custom/src/views/${kebabModule}/timeline/renderer.js`,
+    language: 'javascript',
+    summary: 'Shared Gantt/Timeline chart renderer used inside Project detail panels and Project/Task list views.',
+    content: buildEspoTimelineRendererModule({
+      kebabModule,
+      completedStatus,
+      projectEntity,
+      taskEntity,
+    }),
+  });
+
+  files.push({
+    path: `files/client/custom/src/views/${kebabModule}/${projectPanelKebab}/list.js`,
+    language: 'javascript',
+    summary: `Adds a Timeline / Gantt view button and interactive portfolio schedule panel to the ${projectEntity} list view.`,
+    content: buildEspoTimelineListView({
+      viewId: `custom:views/${kebabModule}/${projectPanelKebab}/list`,
+      rendererId: `custom:views/${kebabModule}/timeline/renderer`,
+      projectEntity,
+      taskEntity,
+      completedStatus,
+      projectLabelSingular: rawConfig.projectLabelSingular || 'Project',
+      projectLabelPlural: rawConfig.projectLabelPlural || 'Projects',
+      taskLabelPlural: rawConfig.taskLabelPlural || 'Project Tasks',
+      defaultProjectFilter: 'all',
+    }),
+  });
+
+  files.push({
+    path: `files/client/custom/src/views/${kebabModule}/${taskPanelKebab}/list.js`,
+    language: 'javascript',
+    summary: `Adds a Timeline / Gantt view button and interactive task schedule panel to the ${taskEntity} list view.`,
+    content: buildEspoTimelineListView({
+      viewId: `custom:views/${kebabModule}/${taskPanelKebab}/list`,
+      rendererId: `custom:views/${kebabModule}/timeline/renderer`,
+      projectEntity,
+      taskEntity,
+      completedStatus,
+      projectLabelSingular: rawConfig.projectLabelSingular || 'Project',
+      projectLabelPlural: rawConfig.projectLabelPlural || 'Projects',
+      taskLabelPlural: rawConfig.taskLabelPlural || 'Project Tasks',
+      defaultProjectFilter: 'all',
+    }),
+  });
 
   files.push({
     path: `${projectClientPanelBase}/project-tasks.js`,
     language: 'javascript',
-    summary: `Adds an inline Add & Assign Task bar directly inside the ${projectEntity} detail panel so tasks can be created and assigned without leaving ${projectEntity}.`,
-    content: `define('custom:views/${kebabModule}/${projectPanelKebab}/panels/project-tasks', ['views/record/panels/relationship'], (RelationshipPanelView) => {
+    summary: `Adds an inline Add & Assign Task bar and List | Timeline Gantt switcher directly inside the ${projectEntity} detail panel.`,
+    content: `define('custom:views/${kebabModule}/${projectPanelKebab}/panels/project-tasks', ['views/record/panels/relationship', 'custom:views/${kebabModule}/timeline/renderer'], (RelationshipPanelView, TimelineRenderer) => {
     return class extends RelationshipPanelView {
         setup() {
             super.setup();
             this._quickUsers = null;
             this._loadingQuickUsers = false;
             this._submittingQuickTask = false;
+            this._viewMode = 'list';
+            this._timelineTasks = null;
+            this._loadingTimeline = false;
         }
 
         afterRender() {
             super.afterRender();
             this.mountQuickAssignBar();
+            this.mountViewModeToggle();
+            this.applyViewMode();
+        }
+
+        getEscFn() {
+            return (val) => this.getHelper().escapeString(String(val ?? ''));
+        }
+
+        mountViewModeToggle() {
+            if (!this.model || !this.model.id) return;
+            if (this.$el.find('.project-task-view-toggle').length > 0) return;
+
+            const $toggle = $(
+                '<div class="project-task-view-toggle" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">' +
+                    '<div class="btn-group btn-group-xs" role="group" aria-label="Task view mode">' +
+                        '<button type="button" class="btn btn-default task-mode-btn" data-mode="list"><span class="fas fa-list" style="margin-right:4px;"></span>List</button>' +
+                        '<button type="button" class="btn btn-default task-mode-btn" data-mode="timeline"><span class="fas fa-stream" style="margin-right:4px;"></span>Timeline</button>' +
+                    '</div>' +
+                    '<button type="button" class="btn btn-default btn-xs task-timeline-refresh" style="display:none;"><span class="fas fa-sync-alt" style="margin-right:4px;"></span>Refresh Timeline</button>' +
+                '</div>'
+            );
+
+            const $wrap = $('<div class="project-timeline-wrap" style="display:none;margin-bottom:8px;"></div>');
+
+            const $listContainer = this.$el.find('.list-container');
+            if ($listContainer.length > 0) {
+                $toggle.insertBefore($listContainer);
+                $wrap.insertAfter($listContainer);
+            } else {
+                this.$el.append($toggle);
+                this.$el.append($wrap);
+            }
+
+            $toggle.find('.task-mode-btn').on('click', (e) => {
+                const mode = $(e.currentTarget).attr('data-mode') === 'timeline' ? 'timeline' : 'list';
+                if (mode === this._viewMode) return;
+                this._viewMode = mode;
+                this.applyViewMode();
+                if (mode === 'timeline') {
+                    this.loadAndRenderTimeline(true);
+                }
+            });
+
+            $toggle.find('.task-timeline-refresh').on('click', () => {
+                this.loadAndRenderTimeline(true);
+            });
+        }
+
+        applyViewMode() {
+            const isTimeline = this._viewMode === 'timeline';
+            this.$el.find('.task-mode-btn').each((_, btn) => {
+                const active = $(btn).attr('data-mode') === this._viewMode;
+                $(btn).toggleClass('btn-primary', active).toggleClass('btn-default', !active);
+            });
+            this.$el.find('.task-timeline-refresh').toggle(isTimeline);
+            this.$el.find('.list-container').toggle(!isTimeline);
+            const $wrap = this.$el.find('.project-timeline-wrap');
+            $wrap.toggle(isTimeline);
+            if (isTimeline) {
+                if (Array.isArray(this._timelineTasks)) {
+                    this.renderTimeline();
+                } else {
+                    this.loadAndRenderTimeline(false);
+                }
+            }
+        }
+
+        loadAndRenderTimeline(force) {
+            if (!this.model || !this.model.id) return Promise.resolve();
+            if (this._loadingTimeline) return Promise.resolve();
+            if (!force && Array.isArray(this._timelineTasks)) {
+                this.renderTimeline();
+                return Promise.resolve();
+            }
+            const $wrap = this.$el.find('.project-timeline-wrap');
+            if ($wrap.length && !Array.isArray(this._timelineTasks)) {
+                $wrap.html('<div style="padding:18px;font-size:12px;opacity:0.7;">Loading timeline...</div>');
+            }
+            this._loadingTimeline = true;
+            return Espo.Ajax.getRequest('${taskEntity}', {
+                maxSize: 200,
+                orderBy: 'dueDate',
+                order: 'asc',
+                where: [{
+                    type: 'equals',
+                    attribute: 'projectId',
+                    value: this.model.id,
+                }],
+            }).then((res) => {
+                this._timelineTasks = Array.isArray(res && res.list) ? res.list : [];
+            }).catch(() => {
+                const listView = typeof this.getView === 'function' ? this.getView('list') : null;
+                const coll = (listView && listView.collection) || this.collection;
+                if (coll && Array.isArray(coll.models)) {
+                    this._timelineTasks = coll.models.map((m) => (m && typeof m.toJSON === 'function' ? m.toJSON() : m));
+                } else {
+                    this._timelineTasks = [];
+                }
+            }).finally(() => {
+                this._loadingTimeline = false;
+                if (!this.isRemoved() && this._viewMode === 'timeline') {
+                    this.renderTimeline();
+                }
+            });
+        }
+
+        renderTimeline() {
+            const $wrap = this.$el.find('.project-timeline-wrap');
+            if (!$wrap.length) return;
+            const proj = {
+                id: this.model.id,
+                name: this.model.get('name') || '${safeProjectSingular}',
+                startDate: this.model.get('startDate') || null,
+                targetEndDate: this.model.get('targetEndDate') || null,
+                launchDate: this.model.get('launchDate') || null,
+            };
+            const html = TimelineRenderer.renderTimelineHtml({
+                tasks: this._timelineTasks || [],
+                projectsById: { [proj.id]: proj },
+                activeProject: proj,
+                completedStatus: '${safeCompletedStatus}',
+                taskEntity: '${taskEntity}',
+                projectEntity: '${projectEntity}',
+                showProjectName: false,
+                esc: this.getEscFn(),
+            });
+            $wrap.html(html);
         }
 
         mountQuickAssignBar() {
@@ -1682,7 +2012,7 @@ ${
             if (!this.getAcl().check('${taskEntity}', 'create')) return;
             if (this.$el.find('.quick-assign-task-bar').length > 0) return;
 
-            const esc = (val) => this.getHelper().escapeString(String(val ?? ''));
+            const esc = this.getEscFn();
             const currentUser = this.getUser();
             const currentUserId = currentUser ? (currentUser.id || '') : '';
             const currentUserName = currentUser
@@ -1694,7 +2024,7 @@ ${
                 : (currentUserId ? [{ id: currentUserId, name: currentUserName }] : []);
 
             const $bar = $(
-                '<form class="quick-assign-task-bar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;margin-bottom:12px;background:var(--panel-bg,#f8fafc);border:1px solid var(--panel-border-color,#e2e8f0);border-radius:6px;">' +
+                '<form class="quick-assign-task-bar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;margin-bottom:10px;background:var(--panel-bg,#f8fafc);border:1px solid var(--panel-border-color,#e2e8f0);border-radius:6px;">' +
                     '<input type="text" name="name" class="form-control input-sm" placeholder="Add &amp; assign ${safeTaskSingular.toLowerCase()} in this ${safeProjectSingular.toLowerCase()}..." required style="flex:2 1 200px;min-width:180px;">' +
                     '<select name="assignedUserId" class="form-control input-sm" title="Assign team member" style="flex:1 1 150px;min-width:140px;"></select>' +
                     '<select name="priority" class="form-control input-sm" title="Priority" style="width:105px;">' +
@@ -1844,6 +2174,10 @@ ${
                     if (this.model && typeof this.model.fetch === 'function') {
                         refreshes.push(this.model.fetch());
                     }
+                    this._timelineTasks = null;
+                    if (this._viewMode === 'timeline') {
+                        refreshes.push(this.loadAndRenderTimeline(true));
+                    }
 
                     Espo.Ui.success(
                         assignedUserName
@@ -1871,6 +2205,11 @@ ${
 });
 `,
   });
+
+  // Note: safeProjectPlural and safeTaskPlural are referenced in generated list view summaries/labels below.
+  void safeProjectPlural;
+  void safeTaskPlural;
+
 
   // 12d. Global Navbar Chat & Voice Assistant inside EspoCRM
   if (enableCrmAssistant) {
@@ -1905,6 +2244,125 @@ ${
         defaultStatus,
         completedStatus,
         parentEntityTypes: [...parentEntityTypes],
+          aiProxyUrl: assistantAiProxyUrl,
+          allowUserAiOverride: assistantAllowUserOverride,
+          whatsappBotNumber: (rawConfig.whatsappBotNumber || '').trim(),
+          defaultHourlyRate,
+        }),
+    });
+
+    // 12e. Admin-level global AI Proxy settings (visible to all logged-in users, editable only by Admins)
+    files.push({
+      path: `${basePath}/Resources/metadata/entityDefs/Settings.json`,
+      language: 'json',
+      summary: 'Adds organization-wide CRM Assistant AI Proxy fields to EspoCRM Settings (stored in config.php).',
+      content: prettyJson({
+        fields: {
+          crmAssistantAiEnabled: {
+            type: 'bool',
+            default: Boolean(assistantAiProxyUrl),
+          },
+          crmAssistantAiProxyUrl: {
+            type: 'varchar',
+            maxLength: 500,
+            default: assistantAiProxyUrl || null,
+          },
+          crmAssistantAllowUserOverride: {
+            type: 'bool',
+            default: assistantAllowUserOverride,
+          },
+        },
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/metadata/app/config.json`,
+      language: 'json',
+      summary: 'Exposes CRM Assistant AI Proxy defaults to all logged-in users while keeping edits Admin-only.',
+      content: prettyJson({
+        params: {
+          crmAssistantAiEnabled: {
+            level: 'default',
+          },
+          crmAssistantAiProxyUrl: {
+            level: 'default',
+          },
+          crmAssistantAllowUserOverride: {
+            level: 'default',
+          },
+        },
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/metadata/app/adminPanel.json`,
+      language: 'json',
+      summary: 'Adds the CRM Assistant AI Proxy settings page under EspoCRM Administration.',
+      content: prettyJson({
+        crmAssistant: {
+          label: 'CRM Assistant',
+          order: 120,
+          itemList: [
+            {
+              url: '#Admin/crmAssistantSettings',
+              label: 'CRM Assistant AI Proxy',
+              iconClass: 'fas fa-robot',
+              description: 'crmAssistantSettingsDescription',
+              recordView: `custom:views/${kebabModule}/admin/assistant-settings`,
+            },
+          ],
+        },
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/i18n/en_US/Admin.json`,
+      language: 'json',
+      summary: 'Labels and descriptions for the CRM Assistant Administration panel.',
+      content: prettyJson({
+        labels: {
+          'CRM Assistant': 'CRM Assistant',
+          'CRM Assistant AI Proxy': 'CRM Assistant AI Proxy',
+        },
+        descriptions: {
+          crmAssistantSettingsDescription:
+            'Configure the organization-wide AI Proxy URL and defaults for all CRM Assistant users.',
+        },
+        keywords: {
+          crmAssistant: 'ai, assistant, gemini, proxy, chat, voice',
+        },
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/i18n/en_US/Settings.json`,
+      language: 'json',
+      summary: 'Field labels and tooltips for global CRM Assistant AI Proxy settings.',
+      content: prettyJson({
+        fields: {
+          crmAssistantAiEnabled: 'Enable AI Proxy for All Users',
+          crmAssistantAiProxyUrl: 'AI Proxy Base URL',
+          crmAssistantAllowUserOverride: 'Allow Per-User AI Proxy Override',
+        },
+        tooltips: {
+          crmAssistantAiEnabled:
+            'Turns on Gemini-powered natural language intent parsing globally for all logged-in users.',
+          crmAssistantAiProxyUrl:
+            'Base URL of your EspoProject Studio server (for example https://your-studio-host.example).',
+          crmAssistantAllowUserOverride:
+            'When unchecked, every user inherits the admin-configured URL without needing individual setup.',
+        },
+      }),
+    });
+
+    files.push({
+      path: `files/client/custom/src/views/${kebabModule}/admin/assistant-settings.js`,
+      language: 'javascript',
+      summary: 'Admin-only EspoCRM settings page to configure the global AI Proxy URL for all users.',
+      content: buildEspoCrmAdminAssistantSettingsView({
+        kebabModule,
+        defaultAiProxyUrl: assistantAiProxyUrl,
+        defaultAllowUserOverride: assistantAllowUserOverride,
       }),
     });
   }
@@ -1927,14 +2385,16 @@ class AfterInstall
     public function run(Container $container): void
     {
 ${
-  rawConfig.addToNavigationTabs
+  rawConfig.addToNavigationTabs || enableCrmAssistant
     ? `        $config = $container->getByClass(Config::class);
         $configWriter = $container->getByClass(InjectableFactory::class)
             ->create(ConfigWriter::class);
-
+        $changed = false;
+${
+  rawConfig.addToNavigationTabs
+    ? `
         $tabList = $config->get('tabList', []);
         $quickCreateList = $config->get('quickCreateList', []);
-        $changed = false;
 
         foreach (['${projectEntity}', '${taskEntity}'] as $entity) {
             if (!in_array($entity, $tabList, true)) {
@@ -1950,6 +2410,28 @@ ${
         if ($changed) {
             $configWriter->set('tabList', $tabList);
             $configWriter->set('quickCreateList', $quickCreateList);
+        }
+`
+    : ''
+}${
+  enableCrmAssistant
+    ? `
+        if ($config->get('crmAssistantAiProxyUrl') === null) {
+            $configWriter->set('crmAssistantAiProxyUrl', '${assistantAiProxyUrl.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}');
+            $changed = true;
+        }
+        if ($config->get('crmAssistantAiEnabled') === null) {
+            $configWriter->set('crmAssistantAiEnabled', ${assistantAiProxyUrl ? 'true' : 'false'});
+            $changed = true;
+        }
+        if ($config->get('crmAssistantAllowUserOverride') === null) {
+            $configWriter->set('crmAssistantAllowUserOverride', ${assistantAllowUserOverride ? 'true' : 'false'});
+            $changed = true;
+        }
+`
+    : ''
+}
+        if ($changed) {
             $configWriter->save();
         }
 `
@@ -2021,10 +2503,11 @@ This extension adds two linked entities to your EspoCRM instance:
 3. Click **Upload**, select this \`.zip\` archive, and click **Install**.
 4. Run **Administration → Clear Cache** and **Administration → Rebuild** to verify database tables (\`entity_collaborator\`, \`document_${toKebabCase(projectEntity).replace(/-/g, '_')}\`, etc.).
 
-## Usage Workflow: Assign Tasks Directly Inside Any ${rawConfig.projectLabelSingular}
+## Usage Workflow: Assign Tasks & Timeline View
 1. Open any **${rawConfig.projectLabelSingular}** record and look at the **${rawConfig.taskLabelPlural}** panel.
 2. Use the inline **Add & assign task** bar right inside that panel to enter a task name, pick a team member, set priority/due date, and click **Assign Task**—no need to open the ${rawConfig.taskLabelPlural} screen.
-3. Click **Edit** on any task row in the panel to reassign or update status without leaving the ${rawConfig.projectLabelSingular}.
+3. Click **Timeline** right inside the **${rawConfig.taskLabelPlural}** panel (or click the **Timeline** button on the **${rawConfig.projectLabelPlural}** or **${rawConfig.taskLabelPlural}** list screens) to view the interactive Gantt schedule with milestones, overdue bars, today marker, and launch targets.
+4. Click **Edit** on any task row in the panel to reassign or update status without leaving the ${rawConfig.projectLabelSingular}.
 ${
   enableCrmAssistant
     ? `
@@ -2032,12 +2515,408 @@ ${
 - Click the **Assistant** robot icon in EspoCRM's top-right navbar on any page.
 - Automatically mirrors the signed-in EspoCRM user's **Roles** and **ACL permissions** across all enabled CRM entities (Projects, Project Tasks, Accounts, Leads, Opportunities, Contacts, Cases, Meetings, Calls, Documents, and custom entities).
 - Ask *"Show my roles and permissions"*, *"Show accounts"*, *"Create lead Acme Corp email ops@acme.com"*, *"Update opportunity Acme amount to 45000"*, *"Create task ... in <Project> and assign to <User>"*, *"Link project ... to Account ..."*, *"Post update: ..."*, *"Delete ..."*, or *"Open Kanban"* using text or voice dictation.
+- **Global Admin AI Proxy Settings**: Go to **Administration → CRM Assistant → CRM Assistant AI Proxy** to configure one AI Proxy URL for all users (and optionally control whether users can override it individually).
 `
     : ''
 }`,
   });
 
   return files;
+}
+
+interface TimelineRendererParams {
+  kebabModule: string;
+  completedStatus: string;
+  projectEntity: string;
+  taskEntity: string;
+}
+
+function buildEspoTimelineRendererModule(params: TimelineRendererParams): string {
+  const modId = `custom:views/${params.kebabModule}/timeline/renderer`;
+  return `define('${modId}', [], () => {
+    const DAY_MS = 86400000;
+
+    function parseDay(iso) {
+        if (!iso) return null;
+        const clean = String(iso).slice(0, 10);
+        const t = Date.parse(clean + 'T00:00:00Z');
+        return Number.isNaN(t) ? null : t;
+    }
+
+    function formatShort(ms) {
+        return new Date(ms).toLocaleDateString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            timeZone: 'UTC',
+        });
+    }
+
+    function getTodayIso() {
+        return new Date().toISOString().slice(0, 10);
+    }
+
+    function renderTimelineHtml(opts) {
+        const tasks = Array.isArray(opts.tasks) ? opts.tasks : [];
+        const projectsById = opts.projectsById && typeof opts.projectsById === 'object' ? opts.projectsById : {};
+        const activeProject = opts.activeProject || null;
+        const completedStatus = opts.completedStatus || 'Completed';
+        const taskEntity = opts.taskEntity || 'ProjectTask';
+        const showProjectName = Boolean(opts.showProjectName);
+        const esc = typeof opts.esc === 'function' ? opts.esc : (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+        if (tasks.length === 0) {
+            return '<div style="border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;background:var(--panel-bg,#ffffff);padding:28px;text-align:center;font-size:13px;opacity:0.75;">No tasks to display on the timeline yet. Add a task with a due date to see it here.</div>';
+        }
+
+        const todayIso = getTodayIso();
+        const todayMs = Date.parse(todayIso + 'T00:00:00Z');
+
+        const ranges = tasks.map((t) => {
+            const proj = (t.projectId && projectsById[t.projectId]) || activeProject || null;
+            const endMs = parseDay(t.dueDate) ?? (proj ? parseDay(proj.targetEndDate) : null) ?? (todayMs + 5 * DAY_MS);
+            const fallbackStart = proj && parseDay(proj.startDate) !== null
+                ? Math.min(endMs - 4 * DAY_MS, parseDay(proj.startDate))
+                : (endMs - 4 * DAY_MS);
+            const startMs = parseDay(t.startDate) ?? fallbackStart;
+            return {
+                task: t,
+                project: proj,
+                startMs: Math.min(startMs, endMs),
+                endMs: Math.max(startMs + DAY_MS, endMs),
+            };
+        });
+
+        const allPoints = [];
+        if (activeProject) {
+            const pS = parseDay(activeProject.startDate);
+            const pE = parseDay(activeProject.targetEndDate);
+            const pL = parseDay(activeProject.launchDate);
+            if (pS !== null) allPoints.push(pS);
+            if (pE !== null) allPoints.push(pE);
+            if (pL !== null) allPoints.push(pL);
+        }
+        ranges.forEach((r) => {
+            allPoints.push(r.startMs, r.endMs);
+        });
+
+        const rawMin = allPoints.length > 0 ? Math.min(...allPoints) : todayMs;
+        const rawMax = allPoints.length > 0 ? Math.max(...allPoints) : (rawMin + 14 * DAY_MS);
+        const minMs = rawMin - 2 * DAY_MS;
+        const maxMs = Math.max(rawMax + 2 * DAY_MS, minMs + 14 * DAY_MS);
+        const spanMs = Math.max(DAY_MS, maxMs - minMs);
+        const pctOf = (ms) => Math.max(0, Math.min(100, ((ms - minMs) / spanMs) * 100));
+
+        const tickCount = 6;
+        const ticks = [];
+        for (let i = 0; i <= tickCount; i++) {
+            const ms = minMs + (spanMs * i) / tickCount;
+            ticks.push({ ms, left: (i / tickCount) * 100, label: formatShort(ms) });
+        }
+
+        const todayPct = todayMs >= minMs && todayMs <= maxMs ? pctOf(todayMs) : null;
+        const launchMs = activeProject ? parseDay(activeProject.launchDate) : null;
+        const launchPct = launchMs !== null && launchMs >= minMs && launchMs <= maxMs ? pctOf(launchMs) : null;
+
+        let tickHeadersHtml = '';
+        ticks.forEach((tk, idx) => {
+            const transform = idx === ticks.length - 1
+                ? 'transform:translateX(-100%);padding-right:8px;'
+                : (idx === 0 ? 'padding-left:8px;' : 'transform:translateX(-50%);');
+            tickHeadersHtml += '<span style="position:absolute;top:10px;left:' + tk.left.toFixed(2) + '%;white-space:nowrap;font-variant-numeric:tabular-nums;' + transform + '">' + esc(tk.label) + '</span>';
+        });
+
+        let rowsHtml = '';
+        ranges.forEach((r) => {
+            const t = r.task;
+            const status = String(t.status || '');
+            const isDone = status === completedStatus;
+            const dueIso = t.dueDate ? String(t.dueDate).slice(0, 10) : '';
+            const isOverdue = !isDone && Boolean(dueIso) && dueIso < todayIso;
+            const isProgress = status.toLowerCase().indexOf('progress') !== -1 || status.toLowerCase().indexOf('active') !== -1;
+            const isMilestone = Boolean(t.isMilestone);
+            const leftPct = pctOf(r.startMs);
+            const widthPct = Math.max(3, Math.min(100 - leftPct, pctOf(r.endMs) - leftPct));
+
+            const barBg = isDone
+                ? '#10b981'
+                : (isOverdue ? '#f43f5e' : (isProgress ? '#2563eb' : '#94a3b8'));
+
+            const assignee = t.assignedUserName || 'Unassigned';
+            const logged = Number(t.loggedHours || 0);
+            const est = Number(t.estimatedHours || 0);
+            const hoursText = (logged || est) ? (' · ' + logged + '/' + est + 'h') : '';
+            const projTag = showProjectName && (t.projectName || (r.project && r.project.name))
+                ? (esc(t.projectName || r.project.name) + ' · ')
+                : '';
+
+            let gridHtml = '';
+            for (let i = 1; i < ticks.length - 1; i++) {
+                gridHtml += '<div style="position:absolute;top:0;bottom:0;left:' + ticks[i].left.toFixed(2) + '%;border-left:1px solid var(--panel-border-color,#f1f5f9);pointer-events:none;"></div>';
+            }
+            if (todayPct !== null) {
+                gridHtml += '<div title="Today" style="position:absolute;top:0;bottom:0;left:' + todayPct.toFixed(2) + '%;border-left:1px dashed rgba(59,130,246,0.75);pointer-events:none;"></div>';
+            }
+            if (launchPct !== null) {
+                gridHtml += '<div title="Launch Target: ' + esc(activeProject.launchDate) + '" style="position:absolute;top:0;bottom:0;left:' + launchPct.toFixed(2) + '%;border-left:1px dashed rgba(16,185,129,0.75);pointer-events:none;"></div>';
+            }
+
+            const taskUrl = '#' + encodeURIComponent(taskEntity) + '/view/' + encodeURIComponent(t.id || '');
+            let markerHtml = '';
+            if (isMilestone) {
+                const diamondPct = pctOf(r.endMs);
+                markerHtml =
+                    '<a href="' + taskUrl + '" title="' + esc(t.name) + ' (Milestone · ' + esc(dueIso || formatShort(r.endMs)) + ')" style="position:absolute;top:50%;left:' + diamondPct.toFixed(2) + '%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:6px;text-decoration:none;z-index:2;">' +
+                        '<span style="width:14px;height:14px;transform:rotate(45deg);border:2px solid #ffffff;background:' + (isDone ? '#10b981' : '#f59e0b') + ';box-shadow:0 1px 2px rgba(0,0,0,0.18);display:block;"></span>' +
+                        '<span style="font-size:10px;font-weight:600;color:#92400e;background:#fffbeb;border:1px solid #fde68a;padding:1px 5px;border-radius:3px;white-space:nowrap;">' + esc(formatShort(r.endMs)) + '</span>' +
+                    '</a>';
+            } else {
+                const rightBadge = isDone ? 'Done' : (est > 0 ? (est + 'h') : formatShort(r.endMs));
+                markerHtml =
+                    '<a href="' + taskUrl + '" title="' + esc(t.name) + ' (' + esc(formatShort(r.startMs)) + ' – ' + esc(formatShort(r.endMs)) + ')" style="position:absolute;top:50%;left:' + leftPct.toFixed(2) + '%;width:' + widthPct.toFixed(2) + '%;transform:translateY(-50%);height:24px;border-radius:4px;padding:0 8px;background:' + barBg + ';color:#ffffff;font-size:11px;font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:6px;overflow:hidden;text-decoration:none;box-shadow:0 1px 2px rgba(15,23,42,0.12);">' +
+                        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(t.name) + '</span>' +
+                        '<span style="font-size:10px;opacity:0.9;flex-shrink:0;font-variant-numeric:tabular-nums;">' + esc(rightBadge) + '</span>' +
+                    '</a>';
+            }
+
+            const titleStyle = isDone
+                ? 'text-decoration:line-through;opacity:0.6;'
+                : 'color:var(--text-color,#0f172a);';
+
+            rowsHtml +=
+                '<div style="display:flex;align-items:center;border-top:1px solid var(--panel-border-color,#f1f5f9);">' +
+                    '<div style="width:250px;flex-shrink:0;padding:9px 12px;border-right:1px solid var(--panel-border-color,#e2e8f0);min-width:0;">' +
+                        '<a href="' + taskUrl + '" style="display:block;text-decoration:none;min-width:0;">' +
+                            '<div style="display:flex;align-items:center;gap:6px;min-width:0;">' +
+                                (isMilestone ? '<span class="fas fa-flag" style="color:#d97706;font-size:11px;flex-shrink:0;"></span>' : '') +
+                                '<span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + titleStyle + '">' + esc(t.name) + '</span>' +
+                            '</div>' +
+                            '<div style="font-size:11px;opacity:0.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text-color,#475569);">' + projTag + esc(assignee) + esc(hoursText) + '</div>' +
+                        '</a>' +
+                    '</div>' +
+                    '<div style="flex:1;position:relative;height:44px;">' +
+                        gridHtml +
+                        markerHtml +
+                    '</div>' +
+                '</div>';
+        });
+
+        const launchLegend = activeProject && activeProject.launchDate
+            ? '<span style="color:#047857;font-weight:600;font-variant-numeric:tabular-nums;">Launch Target: ' + esc(activeProject.launchDate) + '</span>'
+            : '';
+
+        return (
+            '<div style="overflow-x:auto;">' +
+                '<div style="min-width:720px;border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;background:var(--panel-bg,#ffffff);overflow:hidden;">' +
+                    '<div style="display:flex;border-bottom:1px solid var(--panel-border-color,#e2e8f0);background:var(--panel-heading-bg,rgba(148,163,184,0.08));font-size:11px;font-weight:600;opacity:0.85;">' +
+                        '<div style="width:250px;flex-shrink:0;padding:10px 12px;border-right:1px solid var(--panel-border-color,#e2e8f0);">Deliverable / Assignee</div>' +
+                        '<div style="flex:1;position:relative;height:36px;">' + tickHeadersHtml + '</div>' +
+                    '</div>' +
+                    '<div style="position:relative;">' + rowsHtml + '</div>' +
+                    '<div style="padding:9px 12px;background:var(--panel-heading-bg,rgba(148,163,184,0.08));border-top:1px solid var(--panel-border-color,#e2e8f0);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;font-size:11px;opacity:0.9;">' +
+                        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">' +
+                            '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#10b981;display:inline-block;"></span>Completed</span>' +
+                            '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#2563eb;display:inline-block;"></span>In Progress</span>' +
+                            '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#94a3b8;display:inline-block;"></span>Planned</span>' +
+                            '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:10px;height:10px;border-radius:2px;background:#f43f5e;display:inline-block;"></span>Overdue</span>' +
+                            '<span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:9px;height:9px;transform:rotate(45deg);background:#f59e0b;display:inline-block;"></span>Milestone</span>' +
+                        '</div>' +
+                        launchLegend +
+                    '</div>' +
+                '</div>' +
+            '</div>'
+        );
+    }
+
+    return {
+        renderTimelineHtml,
+    };
+});
+`;
+}
+
+interface TimelineListViewParams {
+  viewId: string;
+  rendererId: string;
+  projectEntity: string;
+  taskEntity: string;
+  completedStatus: string;
+  projectLabelSingular: string;
+  projectLabelPlural: string;
+  taskLabelPlural: string;
+  defaultProjectFilter: string;
+}
+
+function buildEspoTimelineListView(params: TimelineListViewParams): string {
+  const safeCompleted = params.completedStatus.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeProjPlural = params.projectLabelPlural.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeTaskPlural = params.taskLabelPlural.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+  return `define('${params.viewId}', ['views/list', '${params.rendererId}'], (ListView, TimelineRenderer) => {
+    return class extends ListView {
+        setup() {
+            super.setup();
+            this._timelineOpen = false;
+            this._timelineProjects = [];
+            this._timelineTasks = [];
+            this._timelineProjectId = '${params.defaultProjectFilter}';
+            this._hideCompleted = false;
+            this._loadingTimeline = false;
+
+            const btn = {
+                action: 'timeline',
+                html: '<span class="fas fa-stream fa-sm" style="margin-right:4px;"></span>Timeline',
+                style: 'default',
+                acl: 'read',
+                aclScope: '${params.taskEntity}',
+            };
+            if (typeof this.addMenuItem === 'function') {
+                this.addMenuItem('buttons', btn);
+            } else if (this.menu && Array.isArray(this.menu.buttons)) {
+                this.menu.buttons.push(btn);
+            }
+        }
+
+        afterRender() {
+            super.afterRender();
+            try {
+                if (sessionStorage.getItem('espo_open_timeline') === '1') {
+                    sessionStorage.removeItem('espo_open_timeline');
+                    this._timelineOpen = true;
+                }
+            } catch (_) {}
+            if (this._timelineOpen) {
+                this.mountTimelinePanel();
+                this.loadTimelineData();
+            }
+        }
+
+        actionTimeline() {
+            this._timelineOpen = !this._timelineOpen;
+            if (this._timelineOpen) {
+                this.mountTimelinePanel();
+                this.loadTimelineData();
+            } else {
+                this.unmountTimelinePanel();
+            }
+        }
+
+        unmountTimelinePanel() {
+            this.$el.find('.espo-list-timeline-panel').hide();
+            this.$el.find('.list-container, .search-container').show();
+        }
+
+        mountTimelinePanel() {
+            this.$el.find('.list-container, .search-container').hide();
+            let $panel = this.$el.find('.espo-list-timeline-panel');
+            if ($panel.length === 0) {
+                $panel = $(
+                    '<div class="espo-list-timeline-panel" style="margin-top:8px;">' +
+                        '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;margin-bottom:10px;background:var(--panel-bg,#ffffff);border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;">' +
+                            '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">' +
+                                '<strong style="font-size:14px;"><span class="fas fa-stream" style="margin-right:6px;color:#2563eb;"></span>${safeTaskPlural} Timeline</strong>' +
+                                '<select class="form-control input-sm timeline-project-filter" style="width:auto;min-width:190px;">' +
+                                    '<option value="all">All ${safeProjPlural}</option>' +
+                                '</select>' +
+                                '<label style="display:flex;align-items:center;gap:5px;margin:0;font-weight:normal;font-size:12px;cursor:pointer;">' +
+                                    '<input type="checkbox" class="timeline-hide-completed"> Hide completed' +
+                                '</label>' +
+                            '</div>' +
+                            '<div style="display:flex;align-items:center;gap:6px;">' +
+                                '<button type="button" class="btn btn-default btn-sm timeline-refresh-btn"><span class="fas fa-sync-alt" style="margin-right:4px;"></span>Refresh</button>' +
+                                '<button type="button" class="btn btn-default btn-sm timeline-back-btn"><span class="fas fa-list" style="margin-right:4px;"></span>Back to List</button>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="espo-list-timeline-body"></div>' +
+                    '</div>'
+                );
+                const $listContainer = this.$el.find('.list-container');
+                if ($listContainer.length > 0) {
+                    $panel.insertBefore($listContainer);
+                } else {
+                    this.$el.append($panel);
+                }
+
+                $panel.find('.timeline-project-filter').on('change', (e) => {
+                    this._timelineProjectId = String($(e.currentTarget).val() || 'all');
+                    this.renderTimelineBody();
+                });
+                $panel.find('.timeline-hide-completed').on('change', (e) => {
+                    this._hideCompleted = Boolean($(e.currentTarget).prop('checked'));
+                    this.renderTimelineBody();
+                });
+                $panel.find('.timeline-refresh-btn').on('click', () => {
+                    this.loadTimelineData();
+                });
+                $panel.find('.timeline-back-btn').on('click', () => {
+                    this._timelineOpen = false;
+                    this.unmountTimelinePanel();
+                });
+            }
+            $panel.show();
+        }
+
+        loadTimelineData() {
+            if (this._loadingTimeline) return;
+            this._loadingTimeline = true;
+            const $body = this.$el.find('.espo-list-timeline-body');
+            if ($body.length && this._timelineTasks.length === 0) {
+                $body.html('<div style="padding:20px;font-size:13px;opacity:0.7;">Loading ${safeProjPlural.toLowerCase()} timeline...</div>');
+            }
+            Promise.all([
+                Espo.Ajax.getRequest('${params.projectEntity}', { maxSize: 100, orderBy: 'name', order: 'asc' }).catch(() => ({ list: [] })),
+                Espo.Ajax.getRequest('${params.taskEntity}', { maxSize: 250, orderBy: 'dueDate', order: 'asc' }).catch(() => ({ list: [] })),
+            ]).then(([projRes, taskRes]) => {
+                this._timelineProjects = Array.isArray(projRes && projRes.list) ? projRes.list : [];
+                this._timelineTasks = Array.isArray(taskRes && taskRes.list) ? taskRes.list : [];
+            }).finally(() => {
+                this._loadingTimeline = false;
+                if (!this.isRemoved() && this._timelineOpen) {
+                    this.populateProjectFilter();
+                    this.renderTimelineBody();
+                }
+            });
+        }
+
+        populateProjectFilter() {
+            const $sel = this.$el.find('.timeline-project-filter');
+            if (!$sel.length) return;
+            const esc = (v) => this.getHelper().escapeString(String(v ?? ''));
+            let html = '<option value="all">All ${safeProjPlural}</option>';
+            this._timelineProjects.forEach((p) => {
+                const selected = p.id === this._timelineProjectId ? ' selected' : '';
+                html += '<option value="' + esc(p.id) + '"' + selected + '>' + esc(p.name || p.id) + '</option>';
+            });
+            $sel.html(html);
+        }
+
+        renderTimelineBody() {
+            const $body = this.$el.find('.espo-list-timeline-body');
+            if (!$body.length) return;
+            const projectsById = {};
+            this._timelineProjects.forEach((p) => {
+                if (p && p.id) projectsById[p.id] = p;
+            });
+            const activeProject = this._timelineProjectId !== 'all' ? (projectsById[this._timelineProjectId] || null) : null;
+            const filtered = this._timelineTasks.filter((t) => {
+                if (this._timelineProjectId !== 'all' && t.projectId !== this._timelineProjectId) return false;
+                if (this._hideCompleted && String(t.status || '') === '${safeCompleted}') return false;
+                return true;
+            });
+            const esc = (v) => this.getHelper().escapeString(String(v ?? ''));
+            $body.html(TimelineRenderer.renderTimelineHtml({
+                tasks: filtered,
+                projectsById,
+                activeProject,
+                completedStatus: '${safeCompleted}',
+                taskEntity: '${params.taskEntity}',
+                projectEntity: '${params.projectEntity}',
+                showProjectName: this._timelineProjectId === 'all',
+                esc,
+            }));
+        }
+    };
+});
+`;
 }
 
 interface CrmAssistantTemplateParams {
@@ -2052,6 +2931,287 @@ interface CrmAssistantTemplateParams {
   defaultStatus: string;
   completedStatus: string;
   parentEntityTypes: string[];
+  aiProxyUrl: string;
+  allowUserAiOverride: boolean;
+  whatsappBotNumber: string;
+  defaultHourlyRate: number;
+}
+
+interface AdminAssistantSettingsParams {
+  kebabModule: string;
+  defaultAiProxyUrl: string;
+  defaultAllowUserOverride: boolean;
+}
+
+function buildEspoCrmAdminAssistantSettingsView(params: AdminAssistantSettingsParams): string {
+  const viewId = `custom:views/${params.kebabModule}/admin/assistant-settings`;
+  const defaultsJson = JSON.stringify({
+    defaultAiProxyUrl: params.defaultAiProxyUrl,
+    defaultAllowUserOverride: params.defaultAllowUserOverride,
+  });
+
+  return `define('${viewId}', ['view'], (View) => {
+    const DEFAULTS = ${defaultsJson};
+
+    return class extends View {
+        templateContent =
+            '<div class="page-header">' +
+                '<div class="row">' +
+                    '<div class="col-lg-8 col-sm-8">' +
+                        '<h3><a href="#Admin">Administration</a> <span class="breadcrumb-separator"><span class="chevron-right"></span></span> CRM Assistant AI Proxy</h3>' +
+                    '</div>' +
+                '</div>' +
+            '</div>' +
+            '<div class="crm-ai-admin-wrap" style="max-width:760px;"></div>';
+
+        setup() {
+            super.setup();
+            this._loading = true;
+            this._saving = false;
+            this._testing = false;
+            this._statusMsg = '';
+            this._statusKind = 'info';
+            this._state = this.readInitialState();
+            this.loadFromServer();
+        }
+
+        isAdminUser() {
+            const user = this.getUser();
+            if (!user) return false;
+            if (typeof user.isAdmin === 'function') return Boolean(user.isAdmin());
+            return user.get('type') === 'admin';
+        }
+
+        readInitialState() {
+            const cfg = this.getConfig();
+            const rawUrl = cfg && cfg.get('crmAssistantAiProxyUrl');
+            const rawEnabled = cfg && cfg.get('crmAssistantAiEnabled');
+            const rawOverride = cfg && cfg.get('crmAssistantAllowUserOverride');
+            const url = (rawUrl !== undefined && rawUrl !== null)
+                ? String(rawUrl).trim().replace(/\\/+$/, '')
+                : String(DEFAULTS.defaultAiProxyUrl || '').trim().replace(/\\/+$/, '');
+            const enabled = (rawEnabled !== undefined && rawEnabled !== null)
+                ? Boolean(rawEnabled)
+                : Boolean(url);
+            const allowOverride = (rawOverride !== undefined && rawOverride !== null)
+                ? Boolean(rawOverride)
+                : Boolean(DEFAULTS.defaultAllowUserOverride);
+            return { url, enabled, allowOverride };
+        }
+
+        loadFromServer() {
+            if (!this.isAdminUser()) {
+                this._loading = false;
+                return;
+            }
+            Espo.Ajax.getRequest('Settings').then((data) => {
+                if (data && typeof data === 'object') {
+                    const url = (data.crmAssistantAiProxyUrl !== undefined && data.crmAssistantAiProxyUrl !== null)
+                        ? String(data.crmAssistantAiProxyUrl).trim().replace(/\\/+$/, '')
+                        : this._state.url;
+                    const enabled = (data.crmAssistantAiEnabled !== undefined && data.crmAssistantAiEnabled !== null)
+                        ? Boolean(data.crmAssistantAiEnabled)
+                        : Boolean(url);
+                    const allowOverride = (data.crmAssistantAllowUserOverride !== undefined && data.crmAssistantAllowUserOverride !== null)
+                        ? Boolean(data.crmAssistantAllowUserOverride)
+                        : Boolean(this._state.allowOverride);
+                    this._state = { url, enabled, allowOverride };
+                }
+            }).catch(() => {
+                // Keep config fallback
+            }).finally(() => {
+                this._loading = false;
+                if (!this.isRemoved()) this.renderForm();
+            });
+        }
+
+        esc(str) {
+            return String(str === undefined || str === null ? '' : str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        afterRender() {
+            super.afterRender();
+            this.renderForm();
+        }
+
+        renderForm() {
+            const $wrap = this.$el.find('.crm-ai-admin-wrap');
+            if (!$wrap.length) return;
+
+            if (!this.isAdminUser()) {
+                $wrap.html(
+                    '<div class="alert alert-danger">Only EspoCRM Administrators can modify global CRM Assistant AI Proxy settings.</div>'
+                );
+                return;
+            }
+
+            const statusHtml = this._statusMsg
+                ? '<div class="alert alert-' + this.esc(this._statusKind) + '" style="margin-top:14px;margin-bottom:0;font-size:13px;">' + this.esc(this._statusMsg) + '</div>'
+                : '';
+
+            $wrap.html(
+                '<div class="panel panel-default">' +
+                    '<div class="panel-heading"><h4 class="panel-title">Organization-Wide AI Proxy Settings</h4></div>' +
+                    '<div class="panel-body">' +
+                        '<p class="text-muted" style="font-size:13px;margin-bottom:16px;">Configure once here so every logged-in EspoCRM user automatically uses this AI Proxy server. When disabled or unreachable, the assistant falls back smoothly to built-in local natural language parsing.</p>' +
+                        '<form class="crm-ai-admin-form">' +
+                            '<div class="checkbox" style="margin-bottom:14px;">' +
+                                '<label>' +
+                                    '<input type="checkbox" class="crm-ai-enabled"' + (this._state.enabled ? ' checked' : '') + '> ' +
+                                    '<strong>Enable AI Proxy Mode for All Users</strong>' +
+                                '</label>' +
+                            '</div>' +
+                            '<div class="form-group">' +
+                                '<label class="control-label" for="crm-ai-proxy-url">AI Proxy Base URL</label>' +
+                                '<input id="crm-ai-proxy-url" type="url" class="form-control crm-ai-url" value="' + this.esc(this._state.url) + '" placeholder="https://your-studio-host.example">' +
+                                '<p class="help-block" style="font-size:12px;">The assistant sends intent parsing requests to <code>&lt;URL&gt;/api/crm-assistant/interpret</code>.</p>' +
+                            '</div>' +
+                            '<div class="checkbox" style="margin-bottom:18px;">' +
+                                '<label>' +
+                                    '<input type="checkbox" class="crm-ai-allow-override"' + (this._state.allowOverride ? ' checked' : '') + '> ' +
+                                    'Allow individual users to override this URL in their browser' +
+                                '</label>' +
+                                '<p class="help-block" style="font-size:12px;margin-top:2px;">Leave unchecked to manage AI Proxy centrally for your entire team.</p>' +
+                            '</div>' +
+                            '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">' +
+                                '<button type="submit" class="btn btn-primary crm-ai-save"' + (this._saving ? ' disabled' : '') + '>' + (this._saving ? 'Saving...' : 'Save for All Users') + '</button>' +
+                                '<button type="button" class="btn btn-default crm-ai-test"' + (this._testing ? ' disabled' : '') + '>' + (this._testing ? 'Testing...' : 'Test Connection') + '</button>' +
+                                '<button type="button" class="btn btn-default crm-ai-reset">Reset to Local NLU</button>' +
+                            '</div>' +
+                            statusHtml +
+                        '</form>' +
+                    '</div>' +
+                '</div>'
+            );
+
+            $wrap.find('.crm-ai-admin-form').on('submit', (e) => {
+                e.preventDefault();
+                this.readInputsIntoState($wrap);
+                this.saveSettings();
+            });
+
+            $wrap.find('.crm-ai-test').on('click', () => {
+                this.readInputsIntoState($wrap);
+                this.testConnection();
+            });
+
+            $wrap.find('.crm-ai-reset').on('click', () => {
+                this._state = { url: '', enabled: false, allowOverride: false };
+                this.saveSettings('Reset to built-in local NLU for all users.');
+            });
+        }
+
+        readInputsIntoState($wrap) {
+            const url = String($wrap.find('.crm-ai-url').val() || '').trim().replace(/\\/+$/, '');
+            const enabled = Boolean($wrap.find('.crm-ai-enabled').prop('checked'));
+            const allowOverride = Boolean($wrap.find('.crm-ai-allow-override').prop('checked'));
+            this._state = { url, enabled, allowOverride };
+        }
+
+        validateUrl(url) {
+            if (!url) return true;
+            return /^https?:\\/\\/[^\\s/$.?#].[^\\s]*$/i.test(url);
+        }
+
+        testConnection() {
+            const url = this._state.url;
+            if (!url) {
+                this._statusKind = 'warning';
+                this._statusMsg = 'Enter an AI Proxy Base URL first.';
+                this.renderForm();
+                return;
+            }
+            if (!this.validateUrl(url)) {
+                this._statusKind = 'danger';
+                this._statusMsg = 'Please enter a valid http:// or https:// URL.';
+                this.renderForm();
+                return;
+            }
+            this._testing = true;
+            this._statusMsg = '';
+            this.renderForm();
+
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => controller.abort(), 7000) : null;
+
+            fetch(url + '/api/crm-assistant/health', {
+                method: 'GET',
+                signal: controller ? controller.signal : undefined,
+            }).then((res) => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            }).then((data) => {
+                if (data && data.geminiConfigured) {
+                    this._statusKind = 'success';
+                    this._statusMsg = 'Connected! AI Proxy is reachable and Gemini is configured.';
+                } else {
+                    this._statusKind = 'warning';
+                    this._statusMsg = 'Proxy reachable, but GEMINI_API_KEY is not configured on that server yet.';
+                }
+            }).catch((err) => {
+                this._statusKind = 'danger';
+                this._statusMsg = 'Could not reach ' + url + '/api/crm-assistant/health (' + (err && err.message ? err.message : 'network/CORS error') + ').';
+            }).finally(() => {
+                if (timer) clearTimeout(timer);
+                this._testing = false;
+                if (!this.isRemoved()) this.renderForm();
+            });
+        }
+
+        saveSettings(customSuccess) {
+            const url = this._state.url;
+            if (!this.validateUrl(url)) {
+                this._statusKind = 'danger';
+                this._statusMsg = 'Please enter a valid http:// or https:// URL.';
+                this.renderForm();
+                return;
+            }
+            const effectiveEnabled = Boolean(this._state.enabled && url);
+            const payload = {
+                crmAssistantAiProxyUrl: url,
+                crmAssistantAiEnabled: effectiveEnabled,
+                crmAssistantAllowUserOverride: Boolean(this._state.allowOverride),
+            };
+            this._saving = true;
+            this._statusMsg = '';
+            this.renderForm();
+
+            Espo.Ajax.patchRequest('Settings', payload).then(() => {
+                const cfg = this.getConfig();
+                if (cfg && typeof cfg.set === 'function') {
+                    cfg.set('crmAssistantAiProxyUrl', payload.crmAssistantAiProxyUrl);
+                    cfg.set('crmAssistantAiEnabled', payload.crmAssistantAiEnabled);
+                    cfg.set('crmAssistantAllowUserOverride', payload.crmAssistantAllowUserOverride);
+                }
+                this._state = {
+                    url: payload.crmAssistantAiProxyUrl,
+                    enabled: payload.crmAssistantAiEnabled,
+                    allowOverride: payload.crmAssistantAllowUserOverride,
+                };
+                this._statusKind = 'success';
+                this._statusMsg = customSuccess || (
+                    effectiveEnabled
+                        ? 'Saved! All EspoCRM users will now use ' + url + '.'
+                        : 'Saved! Local NLU is active globally for all users.'
+                );
+                if (typeof Espo !== 'undefined' && Espo.Ui && typeof Espo.Ui.success === 'function') {
+                    Espo.Ui.success('CRM Assistant AI settings saved for all users.');
+                }
+            }).catch((err) => {
+                this._statusKind = 'danger';
+                this._statusMsg = 'Failed to save Settings (' + (err && err.message ? err.message : 'check admin permissions') + ').';
+            }).finally(() => {
+                this._saving = false;
+                if (!this.isRemoved()) this.renderForm();
+            });
+        }
+    };
+});
+`;
 }
 
 function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
@@ -2083,6 +3243,7 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             this._defaultName = 'Atlas';
             this._drawerOpen = false;
             this._messages = [];
+            this._undoStack = [];
             this._autoSpeak = true;
             this._autoListen = true;
             this._voiceSession = false;
@@ -2096,8 +3257,10 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             this._pendingIntent = null;
             this._lastRecord = null;
             this._editingName = false;
+            this._editingAiUrl = false;
             this._assistantName = this.loadAssistantName();
             this._needsNaming = this.checkNeedsNaming();
+            this.refreshAiSettingsFromConfig();
             this._contextHashHandler = () => {
                 this.updateContextBanner();
             };
@@ -2107,6 +3270,141 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
         getStorageSuffix() {
             const user = this.getUser();
             return user && user.id ? String(user.id) : 'default';
+        }
+
+        isAdminUser() {
+            const user = this.getUser();
+            if (!user) return false;
+            if (typeof user.isAdmin === 'function') return Boolean(user.isAdmin());
+            return user.get('type') === 'admin';
+        }
+
+        getGlobalAiSettings() {
+            const cfg = typeof this.getConfig === 'function' ? this.getConfig() : null;
+            const rawUrl = cfg && typeof cfg.get === 'function' ? cfg.get('crmAssistantAiProxyUrl') : undefined;
+            const rawEnabled = cfg && typeof cfg.get === 'function' ? cfg.get('crmAssistantAiEnabled') : undefined;
+            const rawOverride = cfg && typeof cfg.get === 'function' ? cfg.get('crmAssistantAllowUserOverride') : undefined;
+            const url = (rawUrl !== undefined && rawUrl !== null)
+                ? String(rawUrl).trim().replace(/\\/+$/, '')
+                : String(CFG.aiProxyUrl || '').trim().replace(/\\/+$/, '');
+            const allowUserOverride = (rawOverride !== undefined && rawOverride !== null)
+                ? Boolean(rawOverride)
+                : Boolean(CFG.allowUserAiOverride);
+            const enabled = (rawEnabled !== undefined && rawEnabled !== null)
+                ? Boolean(rawEnabled && url)
+                : Boolean(url);
+            return { url, enabled, allowUserOverride };
+        }
+
+        refreshAiSettingsFromConfig() {
+            const g = this.getGlobalAiSettings();
+            this._allowUserAiOverride = g.allowUserOverride;
+            this._globalAiUrl = g.url;
+            this._globalAiEnabled = g.enabled;
+            this._aiProxyUrl = this.loadAiProxyUrl();
+            this._useAiMode = this.loadAiMode();
+            this._usingGlobalAi = !this.hasLocalAiOverride();
+        }
+
+        hasLocalAiOverride() {
+            if (!this.getGlobalAiSettings().allowUserOverride) return false;
+            try {
+                const stored = localStorage.getItem('espo_crm_assistant_ai_url_' + this.getStorageSuffix());
+                return stored !== null;
+            } catch (_) {
+                return false;
+            }
+        }
+
+        loadAiProxyUrl() {
+            const g = this.getGlobalAiSettings();
+            if (g.allowUserOverride) {
+                try {
+                    const stored = localStorage.getItem('espo_crm_assistant_ai_url_' + this.getStorageSuffix());
+                    if (stored !== null) return String(stored).trim().replace(/\\/+$/, '');
+                } catch (_) {}
+            }
+            return g.url;
+        }
+
+        loadAiMode() {
+            const g = this.getGlobalAiSettings();
+            const activeUrl = this.loadAiProxyUrl();
+            if (!activeUrl) return false;
+            try {
+                const val = localStorage.getItem('espo_crm_assistant_ai_mode_' + this.getStorageSuffix());
+                if (val === '1') return true;
+                if (val === '0') return false;
+            } catch (_) {}
+            if (g.allowUserOverride && this.hasLocalAiOverride()) {
+                return Boolean(activeUrl);
+            }
+            return Boolean(g.enabled && activeUrl);
+        }
+
+        saveAiSettings(url, enabled) {
+            const cleanUrl = String(url || '').trim().replace(/\\/+$/, '');
+            this._aiProxyUrl = cleanUrl;
+            this._useAiMode = Boolean(enabled && cleanUrl);
+            this._editingAiUrl = false;
+            this._usingGlobalAi = false;
+            try {
+                const suffix = this.getStorageSuffix();
+                localStorage.setItem('espo_crm_assistant_ai_url_' + suffix, cleanUrl);
+                localStorage.setItem('espo_crm_assistant_ai_mode_' + suffix, this._useAiMode ? '1' : '0');
+            } catch (_) {}
+            this.syncSpeakButton();
+            this.updateContextBanner();
+            this.renderMessages();
+        }
+
+        saveAiModePreference(enabled) {
+            this._useAiMode = Boolean(enabled && this._aiProxyUrl);
+            try {
+                localStorage.setItem('espo_crm_assistant_ai_mode_' + this.getStorageSuffix(), this._useAiMode ? '1' : '0');
+            } catch (_) {}
+            this.syncSpeakButton();
+            this.updateContextBanner();
+        }
+
+        clearLocalAiOverride() {
+            try {
+                const suffix = this.getStorageSuffix();
+                localStorage.removeItem('espo_crm_assistant_ai_url_' + suffix);
+                localStorage.removeItem('espo_crm_assistant_ai_mode_' + suffix);
+            } catch (_) {}
+            this._editingAiUrl = false;
+            this.refreshAiSettingsFromConfig();
+            this.syncSpeakButton();
+            this.updateContextBanner();
+            this.renderMessages();
+        }
+
+        async saveGlobalAiSettings(url, enabled, allowUserOverride) {
+            const cleanUrl = String(url || '').trim().replace(/\\/+$/, '');
+            const payload = {
+                crmAssistantAiProxyUrl: cleanUrl,
+                crmAssistantAiEnabled: Boolean(enabled && cleanUrl),
+                crmAssistantAllowUserOverride: Boolean(allowUserOverride),
+            };
+            await Espo.Ajax.patchRequest('Settings', payload);
+            const cfg = typeof this.getConfig === 'function' ? this.getConfig() : null;
+            if (cfg && typeof cfg.set === 'function') {
+                cfg.set('crmAssistantAiProxyUrl', payload.crmAssistantAiProxyUrl);
+                cfg.set('crmAssistantAiEnabled', payload.crmAssistantAiEnabled);
+                cfg.set('crmAssistantAllowUserOverride', payload.crmAssistantAllowUserOverride);
+            }
+            try {
+                const suffix = this.getStorageSuffix();
+                localStorage.removeItem('espo_crm_assistant_ai_url_' + suffix);
+                localStorage.setItem('espo_crm_assistant_ai_mode_' + suffix, payload.crmAssistantAiEnabled ? '1' : '0');
+            } catch (_) {}
+            this._editingAiUrl = false;
+            this.refreshAiSettingsFromConfig();
+            this.syncSpeakButton();
+            this.updateContextBanner();
+            this.renderMessages();
+            return payload;
         }
 
         loadAssistantName() {
@@ -2144,14 +3442,37 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             return clean;
         }
 
+        ensureAssistantStyles() {
+            if (document.getElementById('espo-crm-assistant-styles')) return;
+            const css =
+                '#espo-crm-assistant-drawer .assistant-header{padding:12px 14px;border-bottom:1px solid var(--panel-border-color,#e2e8f0);display:flex;align-items:center;justify-content:space-between;gap:8px;}' +
+                '#espo-crm-assistant-drawer .assistant-toolbar{display:flex;align-items:center;gap:5px;flex-shrink:0;}' +
+                '#espo-crm-assistant-drawer .assistant-reply-chips{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;}' +
+                '#espo-crm-assistant-drawer .assistant-chip-btn{font-size:11px;padding:3px 8px;border-radius:4px;line-height:1.3;}' +
+                '#espo-crm-assistant-drawer .assistant-msg-footer{margin-top:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;}' +
+                '@media (max-width: 600px){' +
+                    '#espo-crm-assistant-drawer{width:100vw !important;max-width:100vw !important;border-left:none !important;}' +
+                    '#espo-crm-assistant-drawer .assistant-header{flex-wrap:wrap;padding:10px 12px !important;gap:6px;}' +
+                    '#espo-crm-assistant-drawer .assistant-toolbar{flex-wrap:wrap;width:100%;justify-content:flex-end;gap:4px !important;}' +
+                    '#espo-crm-assistant-drawer .assistant-toolbar .btn{min-height:32px;min-width:32px;padding:4px 8px;}' +
+                    '#espo-crm-assistant-drawer .assistant-feed{padding:10px !important;}' +
+                    '#espo-crm-assistant-drawer .assistant-input{font-size:16px !important;min-height:38px;}' +
+                    '#espo-crm-assistant-drawer .assistant-form{padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px)) !important;}' +
+                    '#espo-crm-assistant-fab{bottom:max(16px, env(safe-area-inset-bottom,16px)) !important;right:14px !important;padding:9px 12px !important;}' +
+                '}';
+            $('head').append('<style id="espo-crm-assistant-styles">' + css + '</style>');
+        }
+
         afterRender() {
             if (super.afterRender) {
                 super.afterRender();
             }
+            this.ensureAssistantStyles();
             this.ensureFloatingButton();
         }
 
         ensureFloatingButton() {
+            this.ensureAssistantStyles();
             let $fab = $('#espo-crm-assistant-fab');
             if ($fab.length > 0) {
                 $fab.find('.assistant-fab-name').text(this._assistantName);
@@ -2186,6 +3507,7 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             this.stopVoiceConversation();
             $('#espo-crm-assistant-drawer').remove();
             $('#espo-crm-assistant-fab').remove();
+            $('#espo-crm-assistant-styles').remove();
             if (super.onRemove) {
                 super.onRemove();
             }
@@ -2457,14 +3779,20 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
         }
 
         ensureDrawer() {
+            this.ensureAssistantStyles();
             let $drawer = $('#espo-crm-assistant-drawer');
             if ($drawer.length > 0) return $drawer;
 
+            const waDigits = String(CFG.whatsappBotNumber || '').replace(/[^\\d]/g, '');
+            const waHeaderBtn = waDigits
+                ? '<a class="btn btn-default btn-xs assistant-wa-link" href="https://wa.me/' + waDigits + '?text=' + encodeURIComponent('Hi ' + this._assistantName) + '" target="_blank" rel="noopener noreferrer" title="Chat on WhatsApp" style="color:#16a34a;"><span class="fab fa-whatsapp"></span></a>'
+                : '';
+
             $drawer = $(
                 '<aside id="espo-crm-assistant-drawer" aria-label="CRM Assistant" style="display:none;position:fixed;top:0;right:0;bottom:0;width:440px;max-width:100vw;z-index:1060;background:var(--panel-bg,#ffffff);color:var(--text-color,#1e293b);border-left:1px solid var(--panel-border-color,#cbd5e1);box-shadow:-8px 0 28px rgba(15,23,42,0.16);flex-direction:column;">' +
-                    '<div style="padding:12px 16px;border-bottom:1px solid var(--panel-border-color,#e2e8f0);display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
-                        '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
-                            '<span class="fas fa-robot" style="font-size:16px;color:var(--brand-primary,#2563eb);"></span>' +
+                    '<div class="assistant-header">' +
+                        '<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">' +
+                            '<span class="fas fa-robot" style="font-size:16px;color:var(--brand-primary,#2563eb);flex-shrink:0;"></span>' +
                             '<div style="min-width:0;">' +
                                 '<div style="display:flex;align-items:center;gap:6px;">' +
                                     '<span class="assistant-title-name" style="font-weight:600;font-size:14px;">' + this.esc(this._assistantName) + '</span>' +
@@ -2473,7 +3801,9 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                                 '<div class="assistant-context-line" style="font-size:11px;opacity:0.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Syncing CRM role permissions...</div>' +
                             '</div>' +
                         '</div>' +
-                        '<div style="display:flex;align-items:center;gap:6px;">' +
+                        '<div class="assistant-toolbar">' +
+                            waHeaderBtn +
+                            '<button type="button" class="btn btn-default btn-xs assistant-ai-toggle" title="Optional Studio AI mode"><span class="fas fa-magic"></span></button>' +
                             '<button type="button" class="btn btn-default btn-xs assistant-access-btn" title="Show my CRM roles &amp; permissions"><span class="fas fa-shield-alt"></span></button>' +
                             '<button type="button" class="btn btn-default btn-xs assistant-speak-toggle" title="Toggle voice replies"><span class="fas fa-volume-up"></span></button>' +
                             '<button type="button" class="btn btn-default btn-xs assistant-autolisten-toggle" title="Toggle hands-free auto-listen after reply"><span class="fas fa-sync-alt"></span></button>' +
@@ -2488,7 +3818,7 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     '</div>' +
                     '<form class="assistant-form" style="padding:10px 12px;border-top:1px solid var(--panel-border-color,#e2e8f0);display:flex;align-items:center;gap:8px;background:var(--panel-bg,#ffffff);">' +
                         '<button type="button" class="btn btn-default btn-sm assistant-mic-btn" title="Speak command"><span class="fas fa-microphone"></span></button>' +
-                        '<input type="text" class="form-control input-sm assistant-input" placeholder="Command any permitted CRM entity (voice or text)..." style="flex:1;">' +
+                        '<input type="text" class="form-control input-sm assistant-input" placeholder="Command any CRM workflow (voice or text)..." style="flex:1;">' +
                         '<button type="submit" class="btn btn-primary btn-sm"><span class="fas fa-paper-plane"></span></button>' +
                     '</form>' +
                 '</aside>'
@@ -2500,6 +3830,20 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             $drawer.find('.assistant-rename-btn').on('click', () => {
                 this._editingName = !this._editingName;
                 this.renderMessages();
+            });
+            $drawer.find('.assistant-ai-toggle').on('click', (e) => {
+                this.refreshAiSettingsFromConfig();
+                if (e && e.shiftKey && (this.isAdminUser() || this._allowUserAiOverride)) {
+                    this._editingAiUrl = !this._editingAiUrl;
+                    this.renderMessages();
+                    return;
+                }
+                if (!this._aiProxyUrl) {
+                    this._editingAiUrl = !this._editingAiUrl;
+                    this.renderMessages();
+                    return;
+                }
+                this.saveAiModePreference(!this._useAiMode);
             });
             $drawer.find('.assistant-access-btn').on('click', () => this.handleUserCommand('Show my roles and permissions', false));
             $drawer.find('.assistant-clear-btn').on('click', () => {
@@ -2550,6 +3894,13 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                 $loopBtn.toggleClass('btn-primary', this._autoListen).toggleClass('btn-default', !this._autoListen);
                 $loopBtn.attr('title', this._autoListen ? 'Hands-free auto-listen after response is ON' : 'Hands-free auto-listen after response is OFF');
             }
+            const $aiBtn = $('#espo-crm-assistant-drawer .assistant-ai-toggle');
+            if ($aiBtn.length) {
+                const aiActive = Boolean(this._useAiMode && this._aiProxyUrl);
+                $aiBtn.toggleClass('btn-primary', aiActive).toggleClass('btn-default', !aiActive);
+                const scopeNote = this.isAdminUser() ? ' — Shift+click to edit for all users' : (this._allowUserAiOverride ? ' — Shift+click to override' : ' (managed by Admin)');
+                $aiBtn.attr('title', aiActive ? ('AI Proxy ON (' + this._aiProxyUrl + ')' + scopeNote) : (this._aiProxyUrl ? ('AI Proxy OFF (Local NLU)' + scopeNote) : (this.isAdminUser() ? 'Configure Global AI Proxy URL for all users' : 'AI Proxy not configured by Admin')));
+            }
         }
 
         updateContextBanner() {
@@ -2559,7 +3910,8 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             const ctx = this.getCurrentContext();
             const roleText = access.isAdmin ? 'Admin' : access.roleNames.join(', ');
             const ctxText = ctx && ctx.id ? (' · Viewing ' + ctx.entityType) : (' · ' + access.scopes.length + ' CRM entities');
-            $line.text(access.userName + ' (' + roleText + ')' + ctxText);
+            const modeTag = (this._useAiMode && this._aiProxyUrl) ? ' · AI' : '';
+            $line.text(access.userName + ' (' + roleText + ')' + ctxText + modeTag);
         }
 
         toggleDrawer() {
@@ -2573,6 +3925,8 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
         openDrawer() {
             const $drawer = this.ensureDrawer();
             this._drawerOpen = true;
+            this.refreshAiSettingsFromConfig();
+            this.syncSpeakButton();
             $drawer.css('display', 'flex');
             $('#espo-crm-assistant-fab').hide();
             this.updateContextBanner();
@@ -2585,6 +3939,41 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             this.stopVoiceConversation();
             $('#espo-crm-assistant-drawer').hide();
             $('#espo-crm-assistant-fab').css('display', 'inline-flex');
+        }
+
+        pushUndo(entry) {
+            this._undoStack.push(entry);
+            if (this._undoStack.length > 15) {
+                this._undoStack.shift();
+            }
+            return entry;
+        }
+
+        async runUndoEntry(entry, viaVoice) {
+            if (!entry || entry.undone) {
+                this.appendAssistantReply('That action was already undone.', null, viaVoice);
+                return;
+            }
+            try {
+                if (entry.type === 'delete_created') {
+                    if (!this.canAccess(entry.scope, 'delete')) {
+                        this.denyReply(entry.scope, 'delete', viaVoice);
+                        return;
+                    }
+                    await Espo.Ajax.deleteRequest(entry.scope + '/' + encodeURIComponent(entry.id));
+                } else if (entry.type === 'restore_fields') {
+                    if (!this.canAccess(entry.scope, 'edit')) {
+                        this.denyReply(entry.scope, 'edit', viaVoice);
+                        return;
+                    }
+                    await Espo.Ajax.putRequest(entry.scope + '/' + encodeURIComponent(entry.id), entry.previousFields || {});
+                }
+                entry.undone = true;
+                this.refreshCurrentCrmView();
+                this.appendAssistantReply('Undid: ' + entry.summary + '.', null, viaVoice);
+            } catch (err) {
+                this.appendAssistantReply('Could not undo (' + (err && err.message ? err.message : 'CRM error') + ').', null, viaVoice);
+            }
         }
 
         renderMessages() {
@@ -2600,31 +3989,79 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     '<form class="assistant-naming-form" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:12px;font-size:12px;">' +
                         '<div style="font-weight:600;margin-bottom:4px;">' + heading + '</div>' +
                         '<div style="opacity:0.8;margin-bottom:8px;">Pick a custom name or keep the default (' + this.esc(this._defaultName) + ').</div>' +
-                        '<div style="display:flex;gap:6px;align-items:center;">' +
-                            '<input type="text" class="form-control input-sm assistant-name-input" value="' + this.esc(this._assistantName) + '" placeholder="' + this.esc(this._defaultName) + '" maxlength="32" style="flex:1;">' +
+                        '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                            '<input type="text" class="form-control input-sm assistant-name-input" value="' + this.esc(this._assistantName) + '" placeholder="' + this.esc(this._defaultName) + '" maxlength="32" style="flex:1;min-width:140px;">' +
                             '<button type="submit" class="btn btn-primary btn-xs">Save</button>' +
                             '<button type="button" class="btn btn-default btn-xs assistant-keep-default-name">Keep ' + this.esc(this._defaultName) + '</button>' +
                         '</div>' +
                     '</form>';
             }
 
+            let aiCardHtml = '';
+            if (this._editingAiUrl) {
+                const isAdmin = this.isAdminUser();
+                const g = this.getGlobalAiSettings();
+                if (isAdmin) {
+                    aiCardHtml =
+                        '<form class="assistant-ai-url-form" data-scope="global" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:12px;font-size:12px;">' +
+                            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">' +
+                                '<strong style="font-weight:600;">Global AI Proxy (All Users)</strong>' +
+                                '<a href="#Admin/crmAssistantSettings" class="assistant-open-admin-ai" style="font-size:11px;">Open Admin Page</a>' +
+                            '</div>' +
+                            '<div style="opacity:0.8;margin-bottom:8px;">Saves to EspoCRM Settings so every user automatically shares this AI Proxy URL (with local NLU fallback).</div>' +
+                            '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">' +
+                                '<input type="url" class="form-control input-sm assistant-ai-url-input" value="' + this.esc(g.url || this._aiProxyUrl) + '" placeholder="https://your-studio-host.example" style="flex:1;min-width:160px;">' +
+                                '<button type="submit" class="btn btn-primary btn-xs">Save for All Users</button>' +
+                                '<button type="button" class="btn btn-default btn-xs assistant-ai-url-clear">Disable Globally</button>' +
+                            '</div>' +
+                            '<label style="display:flex;align-items:center;gap:6px;font-weight:normal;margin:0;opacity:0.85;cursor:pointer;">' +
+                                '<input type="checkbox" class="assistant-ai-allow-override"' + (g.allowUserOverride ? ' checked' : '') + '> Allow individual users to override' +
+                            '</label>' +
+                        '</form>';
+                } else if (g.allowUserOverride) {
+                    aiCardHtml =
+                        '<form class="assistant-ai-url-form" data-scope="user" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:12px;font-size:12px;">' +
+                            '<div style="font-weight:600;margin-bottom:4px;">Personal AI Proxy Override</div>' +
+                            '<div style="opacity:0.8;margin-bottom:8px;">Your administrator allows overriding the default AI Proxy URL for your browser.</div>' +
+                            '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                                '<input type="url" class="form-control input-sm assistant-ai-url-input" value="' + this.esc(this._aiProxyUrl) + '" placeholder="https://your-studio-host.example" style="flex:1;min-width:160px;">' +
+                                '<button type="submit" class="btn btn-primary btn-xs">Save Override</button>' +
+                                '<button type="button" class="btn btn-default btn-xs assistant-ai-use-org">Use Org Default</button>' +
+                            '</div>' +
+                        '</form>';
+                } else {
+                    aiCardHtml =
+                        '<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:12px;font-size:12px;">' +
+                            '<div style="font-weight:600;margin-bottom:4px;">AI Proxy Managed by Administrator</div>' +
+                            '<div style="opacity:0.85;">' + (g.url ? ('Using organization proxy: <code>' + this.esc(g.url) + '</code>.') : 'AI Proxy is not configured yet. Ask your EspoCRM Administrator to set it in <strong>Administration → CRM Assistant</strong>.') + '</div>' +
+                        '</div>';
+                }
+            }
+
             if (this._messages.length === 0) {
                 const access = this.getUserAccessSummary();
                 const starters = [
                     'Show my roles and permissions',
+                    'Any pending tasks for me?',
                     'Show overdue tasks',
                     'Show active ' + CFG.projectLabelPlural.toLowerCase(),
                 ];
-                if (this.canAccess('Account', 'read')) starters.push('Show accounts');
+                if (this.canAccess('Meeting', 'create')) starters.push('Schedule meeting Q1 Sync tomorrow 10:00');
+                if (this.canAccess('Email', 'create')) starters.push('Draft email to ops@acme.com subject Follow Up body Checking status');
                 if (this.canAccess('Lead', 'create')) starters.push('Create lead Acme Inbound');
-                if (this.canAccess('Opportunity', 'read')) starters.push('Show opportunities');
                 starters.push('Open Kanban');
+
+                const adminAiLink = access.isAdmin
+                    ? '<div style="margin-top:6px;"><a href="javascript:" class="assistant-ai-config-btn" style="font-size:11px;">Configure global AI Proxy for all users →</a></div>'
+                    : '';
 
                 let html =
                     namingCardHtml +
+                    aiCardHtml +
                     '<div style="background:var(--panel-bg,#ffffff);border:1px solid var(--panel-border-color,#e2e8f0);border-radius:6px;padding:12px;font-size:12px;">' +
                         '<div style="font-weight:600;margin-bottom:4px;">' + this.esc(this._assistantName) + ' · Signed in as ' + this.esc(access.userName) + ' (' + this.esc(access.roleNames.join(', ')) + ')</div>' +
-                        '<div style="opacity:0.85;line-height:1.45;">I inherit your exact EspoCRM role across <strong>' + access.scopes.length + '</strong> enabled entities. Create, read, update, assign, link, delete, post to Stream, or navigate anywhere your role allows.</div>' +
+                        '<div style="opacity:0.85;line-height:1.45;">I inherit your exact EspoCRM role across <strong>' + access.scopes.length + '</strong> enabled entities. Create, read, update, email, schedule meetings/calls, log hours, post notes, or undo changes anytime.</div>' +
+                        adminAiLink +
                     '</div>' +
                     '<div style="font-size:11px;font-weight:600;text-transform:uppercase;opacity:0.65;margin-top:4px;">Quick commands</div>';
 
@@ -2641,7 +4078,7 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                 return;
             }
 
-            let html = namingCardHtml;
+            let html = namingCardHtml + aiCardHtml;
             this._messages.forEach((m, idx) => {
                 if (m.role === 'user') {
                     html +=
@@ -2652,11 +4089,28 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                             '</div>' +
                         '</div>';
                 } else {
+                    let chipsHtml = '';
+                    if (Array.isArray(m.actions) && m.actions.length > 0) {
+                        chipsHtml = '<div class="assistant-reply-chips">';
+                        m.actions.forEach((act, aIdx) => {
+                            if (act.hidden) return;
+                            const btnCls = act.kind === 'primary'
+                                ? 'btn-primary'
+                                : (act.kind === 'danger' ? 'btn-danger' : 'btn-default');
+                            chipsHtml +=
+                                '<button type="button" class="btn ' + btnCls + ' btn-xs assistant-chip-btn" data-msg-idx="' + idx + '" data-act-idx="' + aIdx + '">' +
+                                    this.esc(act.label) +
+                                '</button>';
+                        });
+                        chipsHtml += '</div>';
+                    }
                     html +=
                         '<div style="display:flex;justify-content:flex-start;">' +
                             '<div style="max-width:94%;background:var(--panel-bg,#ffffff);border:1px solid var(--panel-border-color,#e2e8f0);padding:10px 12px;border-radius:6px;font-size:13px;line-height:1.45;">' +
                                 '<div>' + m.html + '</div>' +
-                                '<div style="margin-top:6px;text-align:right;">' +
+                                chipsHtml +
+                                '<div class="assistant-msg-footer">' +
+                                    (m.sourceTag ? '<span style="opacity:0.55;font-size:10px;">' + this.esc(m.sourceTag) + '</span>' : '<span></span>') +
                                     '<a href="javascript:" class="small assistant-listen-msg" data-idx="' + idx + '" style="opacity:0.75;"><span class="fas fa-volume-up"></span> Listen</a>' +
                                 '</div>' +
                             '</div>' +
@@ -2671,6 +4125,22 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                 const idx = Number($(e.currentTarget).attr('data-idx'));
                 const msg = this._messages[idx];
                 if (msg && msg.text) this.speakText(msg.text);
+            });
+            $feed.find('.assistant-chip-btn').on('click', async (e) => {
+                e.preventDefault();
+                const mIdx = Number($(e.currentTarget).attr('data-msg-idx'));
+                const aIdx = Number($(e.currentTarget).attr('data-act-idx'));
+                const msg = this._messages[mIdx];
+                const act = msg && msg.actions && msg.actions[aIdx];
+                if (!act) return;
+                if (act.hash) {
+                    window.location.hash = act.hash;
+                    return;
+                }
+                if (typeof act.onClick === 'function') {
+                    await act.onClick();
+                    this.renderMessages();
+                }
             });
             $feed.find('.assistant-confirm-delete-btn').on('click', (e) => {
                 e.preventDefault();
@@ -2695,13 +4165,69 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                 const saved = this.saveAssistantName(this._defaultName);
                 this.appendAssistantReply('Keeping default name ' + saved + '. How can I help?', null, false);
             });
+            $feed.find('.assistant-ai-config-btn').on('click', (e) => {
+                e.preventDefault();
+                this._editingAiUrl = true;
+                this.renderMessages();
+            });
+            $feed.find('.assistant-open-admin-ai').on('click', () => {
+                this.closeDrawer();
+            });
+            $feed.find('.assistant-ai-url-form').on('submit', async (e) => {
+                e.preventDefault();
+                const $form = $(e.currentTarget);
+                const scope = $form.attr('data-scope');
+                const url = String($form.find('.assistant-ai-url-input').val() || '').trim().replace(/\\/+$/, '');
+                if (url && !/^https?:\\/\\/[^\\s/$.?#].[^\\s]*$/i.test(url)) {
+                    this.appendAssistantReply('Please enter a valid http:// or https:// AI Proxy URL.', null, false);
+                    return;
+                }
+                if (scope === 'global' && this.isAdminUser()) {
+                    const allowOverride = Boolean($form.find('.assistant-ai-allow-override').prop('checked'));
+                    try {
+                        await this.saveGlobalAiSettings(url, Boolean(url), allowOverride);
+                        this.appendAssistantReply(
+                            url
+                                ? ('Saved global AI Proxy (' + url + ') for all EspoCRM users.')
+                                : 'Disabled global AI Proxy. All users will use built-in local NLU.',
+                            null,
+                            false
+                        );
+                    } catch (err) {
+                        this.appendAssistantReply('Could not save global Settings (' + (err && err.message ? err.message : 'check admin permissions') + ').', null, false);
+                    }
+                    return;
+                }
+                this.saveAiSettings(url, Boolean(url));
+                this.appendAssistantReply(url ? ('Saved personal AI Proxy override for ' + this._aiProxyUrl + '.') : 'Switched to built-in local NLU mode.', null, false);
+            });
+            $feed.find('.assistant-ai-url-clear').on('click', async () => {
+                if (this.isAdminUser()) {
+                    try {
+                        await this.saveGlobalAiSettings('', false, false);
+                        this.appendAssistantReply('Disabled global AI Proxy. All users will use built-in local NLU.', null, false);
+                    } catch (err) {
+                        this.appendAssistantReply('Could not update global Settings (' + (err && err.message ? err.message : 'check admin permissions') + ').', null, false);
+                    }
+                    return;
+                }
+                this.saveAiModePreference(false);
+                this.renderMessages();
+                this.appendAssistantReply('Switched to built-in local NLU mode.', null, false);
+            });
+            $feed.find('.assistant-ai-use-org').on('click', () => {
+                this.clearLocalAiOverride();
+                this.appendAssistantReply('Reverted to the organization-wide AI Proxy setting.', null, false);
+            });
         }
 
-        appendAssistantReply(plainText, htmlContent, viaVoice) {
+        appendAssistantReply(plainText, htmlContent, viaVoice, opts) {
             this._messages.push({
                 role: 'assistant',
                 text: plainText,
                 html: htmlContent || this.esc(plainText),
+                actions: (opts && Array.isArray(opts.actions)) ? opts.actions : undefined,
+                sourceTag: opts && opts.sourceTag ? opts.sourceTag : undefined,
             });
             this.renderMessages();
             const shouldRelisten = Boolean(viaVoice && this._voiceSession && this._autoListen && this._drawerOpen);
@@ -3201,11 +4727,458 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
             const relInfo = created.parentName
                 ? (' (' + created.parentType + ': ' + created.parentName + ')')
                 : (created.projectName ? (' in ' + created.projectName) : '');
+            const undoEntry = this.pushUndo({
+                type: 'delete_created',
+                scope: scopeEntry.scope,
+                id: created.id,
+                summary: 'Create ' + scopeEntry.singular + ' ' + createdLabel,
+            });
             this.appendAssistantReply(
                 'Created ' + scopeEntry.singular + ' ' + createdLabel + relInfo + '.',
                 'Created ' + this.esc(scopeEntry.singular) + ' <a href="#' + scopeEntry.scope + '/view/' + encodeURIComponent(created.id) + '"><strong>' + this.esc(createdLabel) + '</strong></a>' + this.esc(relInfo) + '.',
-                viaVoice
+                viaVoice,
+                {
+                    actions: [
+                        { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                        { label: 'Open ' + scopeEntry.singular, hash: '#' + scopeEntry.scope + '/view/' + encodeURIComponent(created.id) },
+                    ],
+                }
             );
+        }
+
+        parseScheduleWindow(text) {
+            const raw = String(text || '');
+            const now = new Date();
+            let base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+            if (/\\btomorrow\\b/i.test(raw)) {
+                base.setUTCDate(base.getUTCDate() + 1);
+            } else {
+                const isoMatch = raw.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);
+                if (isoMatch) {
+                    const parsed = Date.parse(isoMatch[1] + 'T00:00:00Z');
+                    if (!isNaN(parsed)) base = new Date(parsed);
+                }
+            }
+            let hours = 10;
+            let mins = 0;
+            const time24 = raw.match(/\\b(\\d{1,2}):(\\d{2})(?:\\s*(am|pm))?\\b/i);
+            const timeAmPm = raw.match(/\\b(\\d{1,2})\\s*(am|pm)\\b/i);
+            if (time24) {
+                hours = parseInt(time24[1], 10);
+                mins = parseInt(time24[2], 10);
+                if (time24[3] && time24[3].toLowerCase() === 'pm' && hours < 12) hours += 12;
+                if (time24[3] && time24[3].toLowerCase() === 'am' && hours === 12) hours = 0;
+            } else if (timeAmPm) {
+                hours = parseInt(timeAmPm[1], 10);
+                if (timeAmPm[2].toLowerCase() === 'pm' && hours < 12) hours += 12;
+                if (timeAmPm[2].toLowerCase() === 'am' && hours === 12) hours = 0;
+            }
+            base.setUTCHours(hours, mins, 0, 0);
+            const end = new Date(base.getTime() + 3600000);
+            const fmt = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
+            return { dateStart: fmt(base), dateEnd: fmt(end) };
+        }
+
+        async resolveTargetParent(phrase) {
+            if (phrase) {
+                const extracted = this.extractLeadingScopeAndRest(phrase);
+                if (extracted && extracted.rest) {
+                    const rec = await this.findMatchingRecord(extracted.entry.scope, extracted.rest);
+                    if (rec) {
+                        return { scope: extracted.entry.scope, id: rec.id, name: this.getRecordLabel(rec) };
+                    }
+                }
+                const fallbackScopes = ['Account', 'Lead', 'Opportunity', 'Contact', CFG.projectEntity, 'Case'];
+                for (let i = 0; i < fallbackScopes.length; i++) {
+                    const sc = fallbackScopes[i];
+                    const cand = await this.findMatchingRecord(sc, phrase);
+                    if (cand) {
+                        return { scope: sc, id: cand.id, name: this.getRecordLabel(cand) };
+                    }
+                }
+            }
+            const validParentScopes = { Account: 1, Lead: 1, Opportunity: 1, Contact: 1, Case: 1 };
+            validParentScopes[CFG.projectEntity] = 1;
+            const ctx = this.getCurrentContext();
+            if (ctx && ctx.id && validParentScopes[ctx.entityType]) {
+                return { scope: ctx.entityType, id: ctx.id, name: ctx.entityType };
+            }
+            if (this._lastRecord && validParentScopes[this._lastRecord.scope]) {
+                return { scope: this._lastRecord.scope, id: this._lastRecord.id, name: this._lastRecord.name };
+            }
+            return null;
+        }
+
+        async executeEmailWorkflow(opts, viaVoice) {
+            if (!this.canAccess('Email', 'create')) {
+                this.denyReply('Email', 'create', viaVoice);
+                return;
+            }
+            const toAddr = String(opts.to || '').trim();
+            const subject = String(opts.subject || 'CRM Follow Up').trim();
+            const body = String(opts.body || '').trim();
+            const payload = {
+                name: subject,
+                status: opts.status || (toAddr ? 'Archived' : 'Draft'),
+                isHtml: false,
+                bodyPlain: body || subject,
+            };
+            if (toAddr) payload.to = toAddr;
+            if (opts.parent) {
+                payload.parentType = opts.parent.scope;
+                payload.parentId = opts.parent.id;
+                payload.parentName = opts.parent.name;
+            }
+            const cu = this.getUser();
+            if (cu) payload.assignedUserId = cu.id;
+            const created = await Espo.Ajax.postRequest('Email', payload);
+            this._lastRecord = { scope: 'Email', id: created.id, name: created.name || subject };
+            this.refreshCurrentCrmView();
+            const undoEntry = this.pushUndo({
+                type: 'delete_created',
+                scope: 'Email',
+                id: created.id,
+                summary: 'Email "' + subject + '"',
+            });
+            const relInfo = created.parentName ? (' on ' + created.parentType + ': ' + created.parentName) : '';
+            this.appendAssistantReply(
+                'Saved ' + payload.status.toLowerCase() + ' email "' + subject + '"' + (toAddr ? (' to ' + toAddr) : '') + relInfo + '.',
+                'Saved <strong>Email (' + this.esc(payload.status) + ')</strong>: <a href="#Email/view/' + encodeURIComponent(created.id) + '"><strong>' + this.esc(subject) + '</strong></a>' +
+                    (toAddr ? (' &rarr; ' + this.esc(toAddr)) : '') + this.esc(relInfo) + '.',
+                viaVoice,
+                {
+                    actions: [
+                        { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                        { label: 'Open Email', hash: '#Email/view/' + encodeURIComponent(created.id) },
+                    ],
+                }
+            );
+        }
+
+        async executeMeetingOrCallWorkflow(scope, opts, viaVoice) {
+            if (!this.canAccess(scope, 'create')) {
+                this.denyReply(scope, 'create', viaVoice);
+                return;
+            }
+            const name = String(opts.name || (scope + ' Follow Up')).trim();
+            const win = this.parseScheduleWindow(opts.whenText || '');
+            const payload = {
+                name,
+                status: opts.status || 'Planned',
+                dateStart: opts.dateStart || win.dateStart,
+                dateEnd: opts.dateEnd || win.dateEnd,
+            };
+            if (scope === 'Call') payload.direction = opts.direction || 'Outbound';
+            if (opts.description) payload.description = opts.description;
+            if (opts.parent) {
+                payload.parentType = opts.parent.scope;
+                payload.parentId = opts.parent.id;
+                payload.parentName = opts.parent.name;
+            }
+            const cu = this.getUser();
+            if (cu) {
+                payload.assignedUserId = cu.id;
+                payload.assignedUserName = cu.get('name') || cu.get('userName');
+            }
+            const created = await Espo.Ajax.postRequest(scope, payload);
+            this._lastRecord = { scope, id: created.id, name: created.name || name };
+            this.refreshCurrentCrmView();
+            const undoEntry = this.pushUndo({
+                type: 'delete_created',
+                scope,
+                id: created.id,
+                summary: scope + ' "' + name + '"',
+            });
+            const relInfo = created.parentName ? (' (' + created.parentType + ': ' + created.parentName + ')') : '';
+            this.appendAssistantReply(
+                'Scheduled ' + scope.toLowerCase() + ' "' + name + '" for ' + payload.dateStart + relInfo + '.',
+                'Scheduled <strong>' + this.esc(scope) + '</strong>: <a href="#' + scope + '/view/' + encodeURIComponent(created.id) + '"><strong>' + this.esc(name) + '</strong></a> · ' + this.esc(payload.dateStart + relInfo),
+                viaVoice,
+                {
+                    actions: [
+                        { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                        { label: 'Open ' + scope, hash: '#' + scope + '/view/' + encodeURIComponent(created.id) },
+                        { label: 'Calendar', hash: '#Calendar' },
+                    ],
+                }
+            );
+        }
+
+        async executeNoteWorkflow(postBody, targetPhrase, viaVoice) {
+            const parent = await this.resolveTargetParent(targetPhrase);
+            let targetScope = parent ? parent.scope : null;
+            let targetId = parent ? parent.id : null;
+            let targetName = parent ? parent.name : null;
+
+            if (!targetId) {
+                const fallbackProj = await this.findMatchingRecord(CFG.projectEntity, '');
+                if (fallbackProj) {
+                    targetScope = CFG.projectEntity;
+                    targetId = fallbackProj.id;
+                    targetName = fallbackProj.name;
+                }
+            }
+            if (!targetScope || !targetId) {
+                this.appendAssistantReply('Specify a record (e.g. "Add note on Account Acme: Signed MSA") before saving a note.', null, viaVoice);
+                return;
+            }
+            if (!this.canAccess(targetScope, 'stream') && !this.canAccess(targetScope, 'edit')) {
+                this.denyReply(targetScope, 'stream', viaVoice);
+                return;
+            }
+            const created = await Espo.Ajax.postRequest('Note', {
+                type: 'Post',
+                parentType: targetScope,
+                parentId: targetId,
+                post: postBody,
+            });
+            this.refreshCurrentCrmView();
+            const undoEntry = this.pushUndo({
+                type: 'delete_created',
+                scope: 'Note',
+                id: created.id,
+                summary: 'Note on ' + (targetName || targetScope),
+            });
+            this.appendAssistantReply(
+                'Posted note to ' + (targetName || targetScope) + '.',
+                'Posted note on <a href="#' + targetScope + '/view/' + encodeURIComponent(targetId) + '"><strong>' + this.esc(targetName || targetScope) + '</strong></a>: "' + this.esc(postBody) + '"',
+                viaVoice,
+                {
+                    actions: [
+                        { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                        { label: 'Open Record', hash: '#' + targetScope + '/view/' + encodeURIComponent(targetId) },
+                    ],
+                }
+            );
+        }
+
+        async executeLogHoursWorkflow(hoursDelta, targetQuery, viaVoice) {
+            if (!this.canAccess(CFG.taskEntity, 'edit')) {
+                this.denyReply(CFG.taskEntity, 'edit', viaVoice);
+                return;
+            }
+            const q = (/^(it|that|this|this task)$/i.test(String(targetQuery || '').trim()) && this._lastRecord && this._lastRecord.scope === CFG.taskEntity)
+                ? this._lastRecord.name
+                : targetQuery;
+            const task = await this.findMatchingRecord(CFG.taskEntity, q || '');
+            if (!task) {
+                this.appendAssistantReply('Could not find a task matching "' + targetQuery + '".', null, viaVoice);
+                return;
+            }
+            const prevLogged = Number(task.loggedHours || 0);
+            const nextLogged = Math.round((prevLogged + hoursDelta) * 100) / 100;
+            await Espo.Ajax.putRequest(CFG.taskEntity + '/' + encodeURIComponent(task.id), {
+                loggedHours: nextLogged,
+            });
+            this._lastRecord = { scope: CFG.taskEntity, id: task.id, name: task.name };
+            this.refreshCurrentCrmView();
+            const undoEntry = this.pushUndo({
+                type: 'restore_fields',
+                scope: CFG.taskEntity,
+                id: task.id,
+                previousFields: { loggedHours: prevLogged },
+                summary: 'Log ' + hoursDelta + 'h on ' + task.name,
+            });
+            this.appendAssistantReply(
+                'Logged ' + hoursDelta + 'h on ' + task.name + ' (total ' + nextLogged + 'h).',
+                'Logged <strong>+' + hoursDelta + 'h</strong> on <a href="#' + CFG.taskEntity + '/view/' + encodeURIComponent(task.id) + '"><strong>' + this.esc(task.name) + '</strong></a> (Total: ' + nextLogged + 'h).',
+                viaVoice,
+                {
+                    actions: [
+                        { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                        { label: 'Open Task', hash: '#' + CFG.taskEntity + '/view/' + encodeURIComponent(task.id) },
+                    ],
+                }
+            );
+        }
+
+        async tryInterpretWithAiProxy(rawText, viaVoice) {
+            if (!this._useAiMode || !this._aiProxyUrl) return false;
+            try {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 7500);
+                const access = this.getUserAccessSummary();
+                const res = await fetch(this._aiProxyUrl + '/api/crm-assistant/interpret', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        message: rawText,
+                        assistantName: this._assistantName,
+                        projectEntity: CFG.projectEntity,
+                        taskEntity: CFG.taskEntity,
+                        accessibleScopes: access.scopes.slice(0, 40).map((s) => ({
+                            scope: s.scope,
+                            singular: s.singular,
+                            plural: s.plural,
+                        })),
+                        currentContext: this.getCurrentContext(),
+                        lastRecord: this._lastRecord,
+                        recentMessages: this._messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
+                    }),
+                });
+                clearTimeout(timer);
+                if (!res.ok) return false;
+                const data = await res.json();
+                if (!data || !data.intent || !data.intent.action || data.intent.action === 'unknown') return false;
+                return await this.executeStructuredIntent(data.intent, viaVoice);
+            } catch (_) {
+                return false;
+            }
+        }
+
+        async executeStructuredIntent(intent, viaVoice) {
+            const act = String(intent.action || '');
+            const f = (intent.fields && typeof intent.fields === 'object') ? intent.fields : {};
+            const queryText = intent.query || intent.recordQuery || '';
+            const recName = intent.recordName || intent.name || intent.subject || '';
+            const pType = f.parentType || intent.parentType;
+            const pName = f.parentName || intent.parentName;
+            const bodyText = f.body || intent.body || intent.description || '';
+
+            if (act === 'reply' && intent.reply) {
+                this.appendAssistantReply(intent.reply, null, viaVoice, { sourceTag: 'AI' });
+                return true;
+            }
+            if (act === 'open') {
+                const target = String(intent.navigationTarget || queryText || intent.scope || 'Kanban');
+                if (/kanban/i.test(target)) {
+                    window.location.hash = '#' + CFG.taskEntity + '/kanban';
+                    this.appendAssistantReply('Opened Kanban.', null, viaVoice, { sourceTag: 'AI' });
+                    return true;
+                }
+                if (/timeline|gantt/i.test(target)) {
+                    try { sessionStorage.setItem('espo_open_timeline', '1'); } catch (_) {}
+                    window.location.hash = '#' + CFG.projectEntity;
+                    this.appendAssistantReply('Opened Timeline.', null, viaVoice, { sourceTag: 'AI' });
+                    return true;
+                }
+                if (/calendar/i.test(target)) {
+                    window.location.hash = '#Calendar';
+                    this.appendAssistantReply('Opened Calendar.', null, viaVoice, { sourceTag: 'AI' });
+                    return true;
+                }
+                const sc = this.resolveScopeFromText(intent.scope || target) || { scope: intent.scope || CFG.projectEntity, singular: target, plural: target };
+                if (queryText) {
+                    const rec = await this.findMatchingRecord(sc.scope, queryText);
+                    if (rec) {
+                        window.location.hash = '#' + sc.scope + '/view/' + encodeURIComponent(rec.id);
+                        this.appendAssistantReply('Opened ' + this.getRecordLabel(rec) + '.', null, viaVoice, { sourceTag: 'AI' });
+                        return true;
+                    }
+                }
+                window.location.hash = '#' + sc.scope;
+                this.appendAssistantReply('Opened ' + sc.scope + '.', null, viaVoice, { sourceTag: 'AI' });
+                return true;
+            }
+            if (act === 'list') {
+                const sc = this.resolveScopeFromText(intent.scope || CFG.taskEntity);
+                if (!sc) return false;
+                if (!sc.read) {
+                    this.denyReply(sc.scope, 'read', viaVoice);
+                    return true;
+                }
+                const qp = { maxSize: 12, orderBy: 'modifiedAt', order: 'desc', select: this.buildSelectFieldsForScope(sc.scope) };
+                if (queryText) qp.textFilter = queryText;
+                if (intent.onlyMy) qp.boolFilterList = ['onlyMy'];
+                if (sc.scope === CFG.taskEntity && intent.filterType && intent.filterType !== 'all') {
+                    qp.primaryFilter = intent.filterType;
+                }
+                const res = await Espo.Ajax.getRequest(sc.scope, qp);
+                const list = (res && res.list) || [];
+                if (list.length === 0) {
+                    this.appendAssistantReply('No matching ' + sc.plural.toLowerCase() + ' found.', null, viaVoice, { sourceTag: 'AI' });
+                    return true;
+                }
+                let html = '<strong>' + this.esc(sc.plural) + ' (' + list.length + '):</strong><ul style="margin:6px 0 0;padding-left:16px;">';
+                list.forEach((rec) => {
+                    const lbl = this.getRecordLabel(rec);
+                    html += '<li><a href="#' + sc.scope + '/view/' + encodeURIComponent(rec.id) + '">' + this.esc(lbl) + '</a>' +
+                        (rec.status ? ' · ' + this.esc(rec.status) : '') + '</li>';
+                });
+                html += '</ul>';
+                this.appendAssistantReply('Found ' + list.length + ' ' + sc.plural.toLowerCase() + '.', html, viaVoice, { sourceTag: 'AI' });
+                return true;
+            }
+            if (act === 'inspect' && queryText) {
+                return await this.tryAnswerRecordQuestion('status of ' + queryText, viaVoice);
+            }
+            if (act === 'email') {
+                const parent = pType && pName
+                    ? await this.resolveTargetParent(pType + ' ' + pName)
+                    : await this.resolveTargetParent('');
+                await this.executeEmailWorkflow({
+                    to: f.emailAddress || intent.email || '',
+                    subject: recName || 'Follow up',
+                    body: bodyText,
+                    parent,
+                }, viaVoice);
+                return true;
+            }
+            if (act === 'meeting' || act === 'call') {
+                const scope = act === 'call' ? 'Call' : 'Meeting';
+                const parent = pType && pName
+                    ? await this.resolveTargetParent(pType + ' ' + pName)
+                    : await this.resolveTargetParent('');
+                await this.executeMeetingOrCallWorkflow(scope, {
+                    name: recName || (scope + ' Sync'),
+                    whenText: f.startDate || f.dueDate || intent.dateTime || intent.date || '',
+                    description: bodyText,
+                    parent,
+                }, viaVoice);
+                return true;
+            }
+            if (act === 'note' || act === 'post_stream') {
+                const target = (pType && pName) ? (pType + ' ' + pName) : queryText;
+                await this.executeNoteWorkflow(bodyText || recName || 'CRM update', target, viaVoice);
+                return true;
+            }
+            if (act === 'log_hours') {
+                const hrs = Number(f.loggedHours !== undefined ? f.loggedHours : intent.loggedHours);
+                if (!isNaN(hrs) && hrs > 0) {
+                    await this.executeLogHoursWorkflow(hrs, queryText || recName || 'it', viaVoice);
+                    return true;
+                }
+            }
+            if (act === 'create' && intent.scope) {
+                const scEntry = this.resolveScopeFromText(intent.scope) || { scope: intent.scope, singular: intent.scope, plural: intent.scope + 's', read: this.canAccess(intent.scope, 'read'), create: this.canAccess(intent.scope, 'create'), edit: this.canAccess(intent.scope, 'edit'), delete: this.canAccess(intent.scope, 'delete') };
+                const attrParts = [recName || 'New Item'];
+                if (f.emailAddress) attrParts.push('email ' + f.emailAddress);
+                if (f.amount !== undefined && f.amount !== null) attrParts.push('amount ' + f.amount);
+                if (f.projectName) attrParts.push('in ' + f.projectName);
+                if (pType && pName) attrParts.push('for ' + pType + ' ' + pName);
+                await this.executeCreateRecord(scEntry, attrParts.join(' '), viaVoice);
+                return true;
+            }
+            if (act === 'complete' && (queryText || recName)) {
+                const task = await this.findMatchingRecord(CFG.taskEntity, queryText || recName);
+                if (task && this.canAccess(CFG.taskEntity, 'edit')) {
+                    const prevStatus = task.status;
+                    await Espo.Ajax.putRequest(CFG.taskEntity + '/' + encodeURIComponent(task.id), { status: CFG.completedStatus });
+                    this.refreshCurrentCrmView();
+                    const undoEntry = this.pushUndo({
+                        type: 'restore_fields',
+                        scope: CFG.taskEntity,
+                        id: task.id,
+                        previousFields: { status: prevStatus },
+                        summary: 'Complete ' + task.name,
+                    });
+                    this.appendAssistantReply(
+                        'Marked task ' + task.name + ' as ' + CFG.completedStatus + '.',
+                        'Completed <a href="#' + CFG.taskEntity + '/view/' + encodeURIComponent(task.id) + '"><strong>' + this.esc(task.name) + '</strong></a>.',
+                        viaVoice,
+                        {
+                            sourceTag: 'AI',
+                            actions: [
+                                { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                                { label: 'Open Task', hash: '#' + CFG.taskEntity + '/view/' + encodeURIComponent(task.id) },
+                            ],
+                        }
+                    );
+                    return true;
+                }
+            }
+            return false;
         }
 
         async tryAnswerRecordQuestion(cleanedText, viaVoice) {
@@ -3283,7 +5256,32 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                 '<a href="#' + scope + '/view/' + encodeURIComponent(rec.id) + '"><strong>' + this.esc(lbl) + '</strong></a> (' + this.esc(scope) + ')' +
                 (bits.length ? '<div style="margin-top:4px;opacity:0.85;">' + this.esc(bits.join(' · ')) + '</div>' : '');
 
-            this.appendAssistantReply(plain, html, viaVoice);
+            const quickActions = [
+                { label: 'Open ' + scope, hash: '#' + scope + '/view/' + encodeURIComponent(rec.id) },
+            ];
+            if (scope === CFG.taskEntity && rec.status !== CFG.completedStatus && this.canAccess(CFG.taskEntity, 'edit')) {
+                quickActions.push({
+                    label: 'Mark Done',
+                    kind: 'primary',
+                    onClick: async () => {
+                        const prevStatus = rec.status;
+                        await Espo.Ajax.putRequest(CFG.taskEntity + '/' + encodeURIComponent(rec.id), { status: CFG.completedStatus });
+                        this.refreshCurrentCrmView();
+                        const undoEntry = this.pushUndo({
+                            type: 'restore_fields',
+                            scope: CFG.taskEntity,
+                            id: rec.id,
+                            previousFields: { status: prevStatus },
+                            summary: 'Complete ' + lbl,
+                        });
+                        this.appendAssistantReply('Marked ' + lbl + ' as ' + CFG.completedStatus + '.', null, false, {
+                            actions: [{ label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) }],
+                        });
+                    },
+                });
+            }
+
+            this.appendAssistantReply(plain, html, viaVoice, { actions: quickActions });
             return true;
         }
 
@@ -3678,20 +5676,28 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         '<ul style="margin:6px 0 0;padding-left:16px;">' +
                             '<li><em>Any pending tasks for me?</em> or <em>Show overdue tasks</em></li>' +
                             '<li><em>Show accounts</em>, <em>List active projects</em>, or <em>Is Livvent complete?</em></li>' +
-                            '<li><em>Create a test project task</em> or <em>Add a new project called Launch</em></li>' +
-                            '<li><em>Create lead Acme Corp email ops@acme.com</em></li>' +
-                            '<li><em>Set Livvent status to Active</em> or <em>Mark Verify QA as done</em></li>' +
-                            '<li><em>Assign task Verify QA to Marcus</em> or <em>Add Elena as collaborator on Livvent</em></li>' +
-                            '<li><em>Post update on Livvent: Ready for UAT review</em></li>' +
-                            '<li><em>Delete project Test</em> (asks confirmation)</li>' +
-                            '<li><em>Open Kanban</em> or <em>Take me to Calendar</em></li>' +
-                            '<li><em>Show my roles and permissions</em></li>' +
+                            '<li><em>Create project Launch</em> or <em>Log 1.5 hours on Verify QA</em></li>' +
+                            '<li><em>Draft email to ops@acme.com subject Status body Ready for QA</em></li>' +
+                            '<li><em>Schedule meeting Q1 Sync tomorrow 14:00</em> or <em>Add note on Livvent: Approved</em></li>' +
+                            '<li><em>Mark Verify QA as done</em> or <em>Assign task Verify QA to Marcus</em></li>' +
+                            '<li><em>Undo</em> (reverts last change), <em>Open Kanban</em>, or <em>Show my roles</em></li>' +
                         '</ul>';
                     this.appendAssistantReply(
                         'You can ask me in plain English to check pending tasks, search records, create or update projects, assign team members, post updates, or open views.',
                         helpHtml,
                         viaVoice
                     );
+                    return;
+                }
+
+                // Undo last CRM mutation ("Undo", "Undo last action", "Revert")
+                if (/^(?:undo|undo last(?: action)?|revert(?: last)?)$/i.test(lower)) {
+                    const topUndo = this._undoStack.slice().reverse().find((u) => !u.undone);
+                    if (!topUndo) {
+                        this.appendAssistantReply('Nothing recent to undo.', null, viaVoice);
+                        return;
+                    }
+                    await this.runUndoEntry(topUndo, viaVoice);
                     return;
                 }
 
@@ -3702,7 +5708,7 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         this.appendAssistantReply('Okay, cancelled.', null, viaVoice);
                         return;
                     }
-                    const startsNewCommand = /^(?:any|are there|is there|do i|do we|have i|what|which|how many|how|who|show|list|find|search|get|give me|pull up|check|tell me|open|go to|take me|delete|remove|complete|finish|mark|assign|update|edit|change|set|move|post|help|my roles|my permissions|hi|hello|hey)\\b/i.test(lower);
+                    const startsNewCommand = /^(?:any|are there|is there|do i|do we|have i|what|which|how many|how|who|show|list|find|search|get|give me|pull up|check|tell me|open|go to|take me|delete|remove|complete|finish|mark|assign|update|edit|change|set|move|post|send|draft|email|schedule|book|log|add note|help|undo|my roles|my permissions|hi|hello|hey)\\b/i.test(lower);
                     if (!startsNewCommand) {
                         const pending = this._pendingIntent;
                         if (pending.type === 'create_needs_name') {
@@ -3722,6 +5728,10 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         this._pendingIntent = null;
                     }
                 }
+
+                // Optional AI Mode via Studio Proxy (falls through cleanly to local NLU on fallback)
+                const handledByAi = await this.tryInterpretWithAiProxy(rawText, viaVoice);
+                if (handledByAi) return;
 
                 // 1. Show user's roles, teams, and CRM ACL matrix
                 if (/(my roles?|my permissions?|what permissions|what access|what role am i|what can i access|who am i|access level|roles and permissions|permissions)/.test(lower)) {
@@ -3761,9 +5771,31 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     this.appendAssistantReply('Opened the ' + CFG.taskLabelPlural + ' Kanban board.', null, viaVoice);
                     return;
                 }
+                if (/^(?:open|go to|take me to|show(?: me)?|pull up|bring up|switch to)\\s+(?:the\\s+)?(?:timeline|gantt(?:\\s+chart|\\s+view)?)$/i.test(lower)) {
+                    if (!this.canAccess(CFG.taskEntity, 'read')) {
+                        this.denyReply(CFG.taskEntity, 'read', viaVoice);
+                        return;
+                    }
+                    try { sessionStorage.setItem('espo_open_timeline', '1'); } catch (_) {}
+                    window.location.hash = '#' + CFG.projectEntity;
+                    this.appendAssistantReply('Opened the ' + CFG.taskLabelPlural + ' Timeline view.', null, viaVoice);
+                    return;
+                }
                 if (/^(?:open|go to|take me to|check|show(?: me)?|pull up)\\s+(?:the\\s+|my\\s+)?calendar$/i.test(lower)) {
                     window.location.hash = '#Calendar';
                     this.appendAssistantReply('Opened Calendar.', null, viaVoice);
+                    return;
+                }
+                if (/^(?:open|go to|take me to|configure|show)\\s+(?:global\\s+)?ai(?:\\s+proxy)?\\s+settings$/i.test(lower) || /^(?:configure|setup|set up)\\s+ai(?:\\s+proxy)?$/i.test(lower)) {
+                    if (!this.isAdminUser()) {
+                        this.denyReply('AI Proxy Settings', 'admin', viaVoice);
+                        return;
+                    }
+                    this._editingAiUrl = true;
+                    this.renderMessages();
+                    this.appendAssistantReply('Opened Global AI Proxy settings. You can save here for all users or open Administration → CRM Assistant.', null, viaVoice, {
+                        actions: [{ label: 'Open Admin Page', hash: '#Admin/crmAssistantSettings' }],
+                    });
                     return;
                 }
                 if (/^(?:open|go to|take me to)\\s+admin(istration)?$/i.test(lower)) {
@@ -3837,67 +5869,79 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     return;
                 }
 
-                // 4. Post Stream update on current or named stream-enabled entity
-                const streamMatch = cleaned.match(/^(?:post(?:\\s+stream)?\\s+update|stream(?:\\s+post)?|comment)(?:\\s+(?:on|in|to)\\s+(.+?))?\\s*[:\\-]\\s*(.+)$/i);
+                // 4. Deeper CRM Workflows: Email, Meeting, Call, Note, Log Hours
+                const emailCmdMatch = cleaned.match(/^(?:send|draft|log|write|compose)\\s+(?:an?\\s+)?email\\b\\s*(.*)$/i);
+                if (emailCmdMatch) {
+                    let rest = emailCmdMatch[1].trim();
+                    let to = '';
+                    const toMatch = rest.match(/\\bto\\s+([^\\s,;]+@[^\\s,;]+)/i);
+                    if (toMatch) {
+                        to = toMatch[1];
+                        rest = (rest.slice(0, toMatch.index) + ' ' + rest.slice(toMatch.index + toMatch[0].length)).trim();
+                    }
+                    let subject = 'CRM Follow Up';
+                    let body = '';
+                    const subjBody = rest.match(/\\bsubject\\s+(.+?)\\s+body\\s+(.+)$/i);
+                    const colonSplit = rest.match(/^(?:(?:on|for)\\s+(.+?))?\\s*[:\\-]\\s*(.+)$/i);
+                    let parentHint = '';
+                    if (subjBody) {
+                        subject = subjBody[1].trim();
+                        body = subjBody[2].trim();
+                    } else if (colonSplit) {
+                        parentHint = (colonSplit[1] || '').trim();
+                        body = colonSplit[2].trim();
+                        subject = body.slice(0, 48);
+                    } else if (rest) {
+                        const subjOnly = rest.match(/\\bsubject\\s+(.+)$/i);
+                        subject = subjOnly ? subjOnly[1].trim() : rest;
+                    }
+                    const parent = await this.resolveTargetParent(parentHint);
+                    await this.executeEmailWorkflow({ to, subject, body, parent }, viaVoice);
+                    return;
+                }
+
+                const meetingCallMatch = cleaned.match(/^(?:schedule|book|set up|log|add)\\s+(?:a\\s+|an\\s+)?(meeting|call)\\b\\s*(.*)$/i);
+                if (meetingCallMatch) {
+                    const scope = meetingCallMatch[1].toLowerCase() === 'call' ? 'Call' : 'Meeting';
+                    let rest = meetingCallMatch[2].trim();
+                    let parentHint = '';
+                    const parentSplit = rest.match(/\\s+(?:for|on|with|about)\\s+((?:account|lead|opportunity|contact|project|case)\\s+.+)$/i);
+                    if (parentSplit) {
+                        parentHint = parentSplit[1].trim();
+                        rest = rest.slice(0, parentSplit.index).trim();
+                    }
+                    const win = this.parseScheduleWindow(rest);
+                    const cleanTitle = rest
+                        .replace(/\\b(?:today|tomorrow)\\b/gi, '')
+                        .replace(/\\b\\d{4}-\\d{2}-\\d{2}\\b/g, '')
+                        .replace(/\\b\\d{1,2}:\\d{2}(?:\\s*(?:am|pm))?\\b/gi, '')
+                        .replace(/\\b\\d{1,2}\\s*(?:am|pm)\\b/gi, '')
+                        .replace(/\\s+(?:at|on)\\s*$/i, '')
+                        .replace(/\\s+/g, ' ')
+                        .trim();
+                    const parent = await this.resolveTargetParent(parentHint);
+                    await this.executeMeetingOrCallWorkflow(scope, {
+                        name: cleanTitle || (scope + ' Sync'),
+                        dateStart: win.dateStart,
+                        dateEnd: win.dateEnd,
+                        parent,
+                    }, viaVoice);
+                    return;
+                }
+
+                const logHoursMatch = cleaned.match(/^(?:log|add|track|record)\\s+([0-9]+(?:\\.[0-9]+)?)\\s*(?:hours?|hrs?|h)\\s+(?:on|to|for)\\s+(?:task\\s+)?(.+)$/i);
+                if (logHoursMatch) {
+                    const hrs = parseFloat(logHoursMatch[1]);
+                    if (!isNaN(hrs) && hrs > 0) {
+                        await this.executeLogHoursWorkflow(hrs, logHoursMatch[2].trim(), viaVoice);
+                        return;
+                    }
+                }
+
+                // Post Note / Stream update on current or named entity
+                const streamMatch = cleaned.match(/^(?:post(?:\\s+stream)?\\s+update|add\\s+note|create\\s+note|log\\s+note|stream(?:\\s+post)?|comment|note)(?:\\s+(?:on|in|to)\\s+(.+?))?\\s*[:\\-]\\s*(.+)$/i);
                 if (streamMatch) {
-                    const targetPhrase = (streamMatch[1] || '').trim();
-                    const postBody = streamMatch[2].trim();
-                    let targetScope = null;
-                    let targetId = null;
-                    let targetName = null;
-
-                    if (targetPhrase) {
-                        const extracted = this.extractLeadingScopeAndRest(targetPhrase);
-                        if (extracted && extracted.rest) {
-                            const rec = await this.findMatchingRecord(extracted.entry.scope, extracted.rest);
-                            if (rec) {
-                                targetScope = extracted.entry.scope;
-                                targetId = rec.id;
-                                targetName = this.getRecordLabel(rec);
-                            }
-                        }
-                    }
-
-                    if (!targetId) {
-                        const ctx = this.getCurrentContext();
-                        if (ctx && ctx.id) {
-                            targetScope = ctx.entityType;
-                            targetId = ctx.id;
-                            targetName = ctx.entityType;
-                        } else if (this._lastRecord) {
-                            targetScope = this._lastRecord.scope;
-                            targetId = this._lastRecord.id;
-                            targetName = this._lastRecord.name;
-                        } else {
-                            const fallbackProj = await this.findMatchingRecord(CFG.projectEntity, '');
-                            if (fallbackProj) {
-                                targetScope = CFG.projectEntity;
-                                targetId = fallbackProj.id;
-                                targetName = fallbackProj.name;
-                            }
-                        }
-                    }
-
-                    if (!targetScope || !targetId) {
-                        this.appendAssistantReply('Open a record or specify a record name (e.g. "Post update on Account Acme: Kickoff complete") before posting to Stream.', null, viaVoice);
-                        return;
-                    }
-                    if (!this.canAccess(targetScope, 'stream') && !this.canAccess(targetScope, 'edit')) {
-                        this.denyReply(targetScope, 'stream', viaVoice);
-                        return;
-                    }
-                    await Espo.Ajax.postRequest('Note', {
-                        type: 'Post',
-                        parentType: targetScope,
-                        parentId: targetId,
-                        post: postBody,
-                    });
-                    this.refreshCurrentCrmView();
-                    this.appendAssistantReply(
-                        'Posted update to ' + (targetName || targetScope) + ' Stream.',
-                        'Posted to <strong>' + this.esc(targetName || targetScope) + '</strong> Stream: "' + this.esc(postBody) + '"',
-                        viaVoice
-                    );
+                    await this.executeNoteWorkflow(streamMatch[2].trim(), (streamMatch[1] || '').trim(), viaVoice);
                     return;
                 }
 
@@ -3977,7 +6021,8 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     this.appendAssistantReply(
                         'Added ' + uName + ' as a collaborator on ' + proj.name + '.',
                         'Added <strong>' + this.esc(uName) + '</strong> as collaborator on <a href="#' + CFG.projectEntity + '/view/' + encodeURIComponent(proj.id) + '"><strong>' + this.esc(proj.name) + '</strong></a>.',
-                        viaVoice
+                        viaVoice,
+                        { actions: [{ label: 'Open Project', hash: '#' + CFG.projectEntity + '/view/' + encodeURIComponent(proj.id) }] }
                     );
                     return;
                 }
@@ -4004,14 +6049,22 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         const linksA = this.getEntityLinks(left.entry.scope);
                         const labelB = this.getRecordLabel(recB);
                         const updatePayload = {};
+                        const prevFields = {};
                         if (fieldsA.parent) {
+                            prevFields.parentType = recA.parentType || null;
+                            prevFields.parentId = recA.parentId || null;
+                            prevFields.parentName = recA.parentName || null;
                             updatePayload.parentType = right.entry.scope;
                             updatePayload.parentId = recB.id;
                             updatePayload.parentName = labelB;
                         } else if (right.entry.scope === 'Account' && (linksA.account || fieldsA.account)) {
+                            prevFields.accountId = recA.accountId || null;
+                            prevFields.accountName = recA.accountName || null;
                             updatePayload.accountId = recB.id;
                             updatePayload.accountName = labelB;
                         } else if (right.entry.scope === CFG.projectEntity && (linksA.project || fieldsA.project)) {
+                            prevFields.projectId = recA.projectId || null;
+                            prevFields.projectName = recA.projectName || null;
                             updatePayload.projectId = recB.id;
                             updatePayload.projectName = labelB;
                         }
@@ -4021,10 +6074,23 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         }
                         await Espo.Ajax.putRequest(left.entry.scope + '/' + encodeURIComponent(recA.id), updatePayload);
                         this.refreshCurrentCrmView();
+                        const undoEntry = this.pushUndo({
+                            type: 'restore_fields',
+                            scope: left.entry.scope,
+                            id: recA.id,
+                            previousFields: prevFields,
+                            summary: 'Link ' + this.getRecordLabel(recA) + ' to ' + labelB,
+                        });
                         this.appendAssistantReply(
                             'Linked ' + this.getRecordLabel(recA) + ' to ' + right.entry.singular + ' ' + labelB + '.',
                             'Linked <a href="#' + left.entry.scope + '/view/' + encodeURIComponent(recA.id) + '"><strong>' + this.esc(this.getRecordLabel(recA)) + '</strong></a> to <strong>' + this.esc(right.entry.singular + ': ' + labelB) + '</strong>.',
-                            viaVoice
+                            viaVoice,
+                            {
+                                actions: [
+                                    { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                                    { label: 'Open ' + left.entry.singular, hash: '#' + left.entry.scope + '/view/' + encodeURIComponent(recA.id) },
+                                ],
+                            }
                         );
                         return;
                     }
@@ -4037,7 +6103,7 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     if (!parsed.scopeEntry) {
                         this._pendingIntent = { type: 'create_needs_scope', rawRest: parsed.rest || '' };
                         this.appendAssistantReply(
-                            'Which record type should I create — Project, Task, Account, Lead, Opportunity, Contact, or Case?',
+                            'Which record type should I create — Project, Task, Account, Lead, Opportunity, Contact, Meeting, or Case?',
                             null,
                             viaVoice
                         );
@@ -4064,14 +6130,28 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         this.appendAssistantReply('Could not find a task matching "' + completeMatch[1] + '".', null, viaVoice);
                         return;
                     }
+                    const prevStatus = task.status;
                     await Espo.Ajax.putRequest(CFG.taskEntity + '/' + encodeURIComponent(task.id), {
                         status: CFG.completedStatus,
                     });
                     this.refreshCurrentCrmView();
+                    const undoEntry = this.pushUndo({
+                        type: 'restore_fields',
+                        scope: CFG.taskEntity,
+                        id: task.id,
+                        previousFields: { status: prevStatus },
+                        summary: 'Complete task ' + task.name,
+                    });
                     this.appendAssistantReply(
                         'Marked task ' + task.name + ' as ' + CFG.completedStatus + '.',
                         'Completed <a href="#' + CFG.taskEntity + '/view/' + encodeURIComponent(task.id) + '"><strong>' + this.esc(task.name) + '</strong></a>.',
-                        viaVoice
+                        viaVoice,
+                        {
+                            actions: [
+                                { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                                { label: 'Open Task', hash: '#' + CFG.taskEntity + '/view/' + encodeURIComponent(task.id) },
+                            ],
+                        }
                     );
                     return;
                 }
@@ -4101,6 +6181,10 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         this.appendAssistantReply('Could not match both the ' + targetScope + ' record and team member.', null, viaVoice);
                         return;
                     }
+                    const prevAssignee = {
+                        assignedUserId: rec.assignedUserId || null,
+                        assignedUserName: rec.assignedUserName || null,
+                    };
                     const uName = user.name || user.userName;
                     await Espo.Ajax.putRequest(targetScope + '/' + encodeURIComponent(rec.id), {
                         assignedUserId: user.id,
@@ -4108,10 +6192,23 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                     });
                     this.refreshCurrentCrmView();
                     const rLabel = this.getRecordLabel(rec);
+                    const undoEntry = this.pushUndo({
+                        type: 'restore_fields',
+                        scope: targetScope,
+                        id: rec.id,
+                        previousFields: prevAssignee,
+                        summary: 'Assign ' + rLabel + ' to ' + uName,
+                    });
                     this.appendAssistantReply(
                         'Assigned ' + rLabel + ' to ' + uName + '.',
                         'Assigned <a href="#' + targetScope + '/view/' + encodeURIComponent(rec.id) + '"><strong>' + this.esc(rLabel) + '</strong></a> to <strong>' + this.esc(uName) + '</strong>.',
-                        viaVoice
+                        viaVoice,
+                        {
+                            actions: [
+                                { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                                { label: 'Open Record', hash: '#' + targetScope + '/view/' + encodeURIComponent(rec.id) },
+                            ],
+                        }
                     );
                     return;
                 }
@@ -4208,16 +6305,32 @@ function buildEspoCrmAssistantView(params: CrmAssistantTemplateParams): string {
                         val = this.matchOptionValue(fields[apiField].options, newValueRaw) || newValueRaw;
                     }
 
+                    const prevValue = rec[apiField] !== undefined ? rec[apiField] : null;
                     const patch = {};
                     patch[apiField] = val;
                     await Espo.Ajax.putRequest(scope + '/' + encodeURIComponent(rec.id), patch);
                     this.refreshCurrentCrmView();
                     const lbl = this.getRecordLabel(rec);
                     this._lastRecord = { scope, id: rec.id, name: lbl };
+                    const prevPatch = {};
+                    prevPatch[apiField] = prevValue;
+                    const undoEntry = this.pushUndo({
+                        type: 'restore_fields',
+                        scope,
+                        id: rec.id,
+                        previousFields: prevPatch,
+                        summary: 'Update ' + lbl + ' ' + apiField,
+                    });
                     this.appendAssistantReply(
                         'Updated ' + scope + ' ' + lbl + ' ' + apiField + ' to ' + val + '.',
                         'Updated <a href="#' + scope + '/view/' + encodeURIComponent(rec.id) + '"><strong>' + this.esc(lbl) + '</strong></a> (' + this.esc(apiField) + ' &rarr; <strong>' + this.esc(String(val)) + '</strong>).',
-                        viaVoice
+                        viaVoice,
+                        {
+                            actions: [
+                                { label: 'Undo', onClick: () => this.runUndoEntry(undoEntry, false) },
+                                { label: 'Open Record', hash: '#' + scope + '/view/' + encodeURIComponent(rec.id) },
+                            ],
+                        }
                     );
                     return;
                 }

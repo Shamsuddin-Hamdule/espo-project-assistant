@@ -504,22 +504,129 @@ export const ExtensionConfigPanel: React.FC<ExtensionConfigPanelProps> = ({
             )}
           </div>
 
+          <div className="py-2 space-y-2.5">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enableCrmAssistant ?? true}
+                onChange={(e) => update('enableCrmAssistant', e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>
+                <span className="block text-sm font-medium text-slate-800">
+                  Include Chat &amp; Voice Assistant inside EspoCRM Navbar
+                </span>
+                <span className="block text-xs text-slate-500">
+                  Registers a <span className="font-mono">clientNavbar.json</span> button and floating widget in EspoCRM so users can run CRM commands, log emails/meetings/notes, undo actions, and use voice dictation across mobile &amp; desktop.
+                </span>
+              </span>
+            </label>
+
+            {(config.enableCrmAssistant ?? true) && (
+              <div className="pl-7 space-y-3">
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Global Admin AI Proxy URL (applies to all EspoCRM users by default)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="url"
+                      value={config.assistantAiProxyUrl ?? ''}
+                      onChange={(e) => update('assistantAiProxyUrl', e.target.value)}
+                      placeholder="https://your-studio-app.example (leave blank for built-in local NLU)"
+                      className="flex-1 min-w-[240px] px-3 py-1.5 text-xs font-mono border border-slate-200 rounded-md"
+                    />
+                    {typeof window !== 'undefined' && (
+                      <button
+                        type="button"
+                        onClick={() => update('assistantAiProxyUrl', window.location.origin)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                      >
+                        Use This Studio URL
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Seeds EspoCRM&apos;s global setting on install so users do not configure it individually. Admins can update it anytime in <span className="font-mono">Administration → CRM Assistant</span>.
+                  </p>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.assistantAllowUserOverride)}
+                      onChange={(e) => update('assistantAllowUserOverride', e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>Allow individual EspoCRM users to override the global AI Proxy URL</span>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Optional WhatsApp Assistant Number (adds quick WhatsApp chat button inside EspoCRM)
+                  </label>
+                  <input
+                    type="text"
+                    value={config.whatsappBotNumber ?? ''}
+                    onChange={(e) => update('whatsappBotNumber', e.target.value)}
+                    placeholder="+15551234567 (Meta Business or Twilio Sandbox number)"
+                    className="w-full max-w-md px-3 py-1.5 text-xs font-mono border border-slate-200 rounded-md"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
           <label className="flex items-start gap-3 py-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={config.enableCrmAssistant ?? true}
-              onChange={(e) => update('enableCrmAssistant', e.target.checked)}
+              checked={config.enableMilestones ?? true}
+              onChange={(e) => update('enableMilestones', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
             <span>
               <span className="block text-sm font-medium text-slate-800">
-                Include Chat &amp; Voice Assistant inside EspoCRM Navbar
+                Enable Milestone Tracking &amp; Task Start Dates
               </span>
               <span className="block text-xs text-slate-500">
-                Registers a <span className="font-mono">clientNavbar.json</span> button in EspoCRM&apos;s top bar so users can query projects/tasks, create and assign tasks, update statuses, post stream updates, and use voice commands directly inside CRM.
+                Adds <span className="font-mono">isMilestone</span> and <span className="font-mono">startDate</span> fields on {config.taskLabelPlural} plus <span className="font-mono">milestoneCount</span> rollups on {config.projectLabelPlural}.
               </span>
             </span>
           </label>
+
+          <div className="py-2 space-y-2">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enableTimeTracking ?? true}
+                onChange={(e) => update('enableTimeTracking', e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>
+                <span className="block text-sm font-medium text-slate-800">
+                  Enable Time Tracking &amp; Billable Hours on {config.taskLabelPlural}
+                </span>
+                <span className="block text-xs text-slate-500">
+                  Adds <span className="font-mono">loggedHours</span>, <span className="font-mono">isBillable</span>, and <span className="font-mono">hourlyRate</span> fields plus automatic <span className="font-mono">totalLoggedHours</span> and <span className="font-mono">totalBillableAmount</span> rollups on {config.projectLabelSingular}.
+                </span>
+              </span>
+            </label>
+
+            {(config.enableTimeTracking ?? true) && (
+              <div className="pl-7 flex items-center gap-2">
+                <label className="text-xs text-slate-600">Default Hourly Rate ($):</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={5}
+                  value={config.defaultHourlyRate ?? 150}
+                  onChange={(e) =>
+                    update('defaultHourlyRate', Math.max(0, Number.parseFloat(e.target.value) || 0))
+                  }
+                  className="w-24 px-2.5 py-1 text-xs border border-slate-200 rounded-md tabular-nums"
+                />
+              </div>
+            )}
+          </div>
         </section>
       </div>
 

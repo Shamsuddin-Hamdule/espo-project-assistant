@@ -1,13 +1,18 @@
 import React from 'react';
-import { Download } from 'lucide-react';
+import { Download, Wand2 } from 'lucide-react';
 import { ExtensionConfig } from '../types/espo';
 
 interface InstallGuideProps {
   config: ExtensionConfig;
   onDownloadZip: () => void;
+  onOpenWizard?: () => void;
 }
 
-export const InstallGuide: React.FC<InstallGuideProps> = ({ config, onDownloadZip }) => {
+export const InstallGuide: React.FC<InstallGuideProps> = ({
+  config,
+  onDownloadZip,
+  onOpenWizard,
+}) => {
   const projectEntity = config.projectEntityName || 'Project';
   const taskEntity = config.taskEntityName || 'ProjectTask';
 
@@ -23,14 +28,26 @@ export const InstallGuide: React.FC<InstallGuideProps> = ({ config, onDownloadZi
             <span className="font-mono">{config.minEspoVersion}</span> instance using the built-in Extension Manager.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onDownloadZip}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Download className="w-4 h-4" />
-          Download Extension .zip
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenWizard && (
+            <button
+              type="button"
+              onClick={onOpenWizard}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Wand2 className="w-4 h-4 text-blue-600" />
+              Open Setup Wizard
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onDownloadZip}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            Download Extension .zip
+          </button>
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">

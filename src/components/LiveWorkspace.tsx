@@ -4,13 +4,17 @@ import {
   ArrowUp,
   ArrowUpDown,
   Building2,
+  CalendarRange,
   Check,
   CheckCircle2,
   Clock,
   Columns3,
+  DollarSign,
   FileText,
+  Flag,
   FolderOpen,
   GripVertical,
+  Layers,
   Link2,
   List,
   MessageSquare,
@@ -33,9 +37,11 @@ import {
   ProjectStatus,
   ProjectStreamEntry,
   ProjectTask,
+  ProjectTemplate,
   RelatedEntityType,
   TeamMember,
 } from '../types/espo';
+import { PROJECT_TEMPLATES } from '../data/initialWorkspace';
 import { Avatar } from './Avatar';
 
 interface LiveWorkspaceProps {
@@ -49,6 +55,7 @@ interface LiveWorkspaceProps {
   selectedProjectId?: string;
   onSelectProjectId?: (id: string) => void;
   onCreateProject: (project: Omit<ProjectRecord, 'id' | 'createdAt'>) => string;
+  onApplyTemplate?: (template: ProjectTemplate, customName?: string) => void;
   onUpdateProject: (id: string, patch: Partial<ProjectRecord>) => void;
   onDeleteProject: (id: string) => void;
   onToggleCollaborator: (projectId: string, userId: string) => void;
@@ -71,7 +78,7 @@ interface LiveWorkspaceProps {
   ) => CrmRecord;
 }
 
-type TaskViewMode = 'list' | 'kanban' | 'member';
+type TaskViewMode = 'list' | 'kanban' | 'timeline' | 'member';
 type ProjectSectionTab = 'tasks' | 'stream' | 'docs';
 type TaskModalTab = 'details' | 'stream' | 'docs';
 type QuickPreset = 'all' | 'open' | 'completed' | 'overdue';
@@ -137,6 +144,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   selectedProjectId: controlledSelectedProjectId,
   onSelectProjectId,
   onCreateProject,
+  onApplyTemplate,
   onUpdateProject,
   onDeleteProject,
   onToggleCollaborator,
@@ -173,6 +181,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   const [quickAssigneeId, setQuickAssigneeId] = useState(teamMembers[0]?.id ?? '');
   const [quickPriority, setQuickPriority] = useState<PriorityLevel>('Normal');
   const [quickDueDate, setQuickDueDate] = useState('2026-12-28');
+  const [quickIsMilestone, setQuickIsMilestone] = useState(false);
 
   // Project Stream & Docs composers
   const [streamMessage, setStreamMessage] = useState('');
@@ -199,6 +208,9 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ProjectTask | null>(null);
   const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState(PROJECT_TEMPLATES[0]?.id ?? '');
+  const [templateProjectName, setTemplateProjectName] = useState('');
 
   // Project form state
   const [prjName, setPrjName] = useState('');
@@ -222,8 +234,13 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   const [tskStatus, setTskStatus] = useState(config.taskStatuses[0] ?? 'Not Started');
   const [tskPriority, setTskPriority] = useState<PriorityLevel>('Normal');
   const [tskAssigneeId, setTskAssigneeId] = useState(teamMembers[0]?.id ?? '');
+  const [tskStartDate, setTskStartDate] = useState('2026-12-18');
   const [tskDueDate, setTskDueDate] = useState('2026-12-28');
   const [tskHours, setTskHours] = useState('4');
+  const [tskLoggedHours, setTskLoggedHours] = useState('0');
+  const [tskIsBillable, setTskIsBillable] = useState(true);
+  const [tskHourlyRate, setTskHourlyRate] = useState(String(config.defaultHourlyRate ?? 150));
+  const [tskIsMilestone, setTskIsMilestone] = useState(false);
   const [tskDescription, setTskDescription] = useState('');
 
   // Member form state
@@ -252,8 +269,19 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   const projectStats = useMemo(() => {
     const stats = new Map<
       string,
-      { total: number; completed: number; overdue: number; hours: number; progress: number }
+      {
+        total: number;
+        completed: number;
+        overdue: number;
+        hours: number;
+        loggedHours: number;
+        billableAmount: number;
+        milestonesTotal: number;
+        milestonesDone: number;
+        progress: number;
+      }
     >();
+    const fallbackRate = config.defaultHourlyRate ?? 150;
     for (const p of projects) {
       const pTasks = tasks.filter((t) => t.projectId === p.id);
       const completed = pTasks.filter((t) => t.status === config.completedStatus).length;
@@ -264,11 +292,34 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
           t.dueDate < TODAY_ISO
       ).length;
       const hours = pTasks.reduce((sum, t) => sum + t.estimatedHours, 0);
+      const loggedHours = pTasks.reduce((sum, t) => sum + (t.loggedHours ?? 0), 0);
+      const billableAmount = pTasks.reduce(
+        (sum, t) =>
+          sum +
+          (t.isBillable !== false
+            ? (t.loggedHours ?? 0) * (t.hourlyRate ?? fallbackRate)
+            : 0),
+        0
+      );
+      const milestonesTotal = pTasks.filter((t) => Boolean(t.isMilestone)).length;
+      const milestonesDone = pTasks.filter(
+        (t) => Boolean(t.isMilestone) && t.status === config.completedStatus
+      ).length;
       const progress = pTasks.length > 0 ? Math.round((completed / pTasks.length) * 100) : 0;
-      stats.set(p.id, { total: pTasks.length, completed, overdue, hours, progress });
+      stats.set(p.id, {
+        total: pTasks.length,
+        completed,
+        overdue,
+        hours,
+        loggedHours: Math.round(loggedHours * 10) / 10,
+        billableAmount: Math.round(billableAmount),
+        milestonesTotal,
+        milestonesDone,
+        progress,
+      });
     }
     return stats;
-  }, [projects, tasks, config.completedStatus]);
+  }, [projects, tasks, config.completedStatus, config.defaultHourlyRate]);
 
   const memberOpenCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -478,8 +529,13 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
     setTskStatus(defaultStatus ?? config.taskStatuses[0] ?? 'Not Started');
     setTskPriority('Normal');
     setTskAssigneeId(focusedMemberId ?? teamMembers[0]?.id ?? '');
+    setTskStartDate(activeProject?.startDate || TODAY_ISO);
     setTskDueDate('2026-12-28');
     setTskHours('4');
+    setTskLoggedHours('0');
+    setTskIsBillable(true);
+    setTskHourlyRate(String(config.defaultHourlyRate ?? 150));
+    setTskIsMilestone(false);
     setTskDescription('');
     setTaskModalOpen(true);
   };
@@ -493,8 +549,13 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
     setTskStatus(task.status);
     setTskPriority(task.priority);
     setTskAssigneeId(task.assignedUserId);
+    setTskStartDate(task.startDate || activeProject?.startDate || TODAY_ISO);
     setTskDueDate(task.dueDate);
     setTskHours(String(task.estimatedHours));
+    setTskLoggedHours(String(task.loggedHours ?? 0));
+    setTskIsBillable(task.isBillable !== false);
+    setTskHourlyRate(String(task.hourlyRate ?? config.defaultHourlyRate ?? 150));
+    setTskIsMilestone(Boolean(task.isMilestone));
     setTskDescription(task.description);
     setTaskModalOpen(true);
   };
@@ -503,28 +564,27 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
     e.preventDefault();
     if (!tskName.trim() || !tskProjectId) return;
     const parsedHours = Math.max(0, Number.parseFloat(tskHours) || 0);
+    const parsedLogged = Math.max(0, Number.parseFloat(tskLoggedHours) || 0);
+    const parsedRate = Math.max(0, Number.parseFloat(tskHourlyRate) || 0);
+    const payload = {
+      projectId: tskProjectId,
+      name: tskName.trim(),
+      status: tskStatus,
+      priority: tskPriority,
+      assignedUserId: tskAssigneeId,
+      startDate: tskStartDate || undefined,
+      dueDate: tskDueDate,
+      estimatedHours: parsedHours,
+      loggedHours: parsedLogged,
+      isBillable: tskIsBillable,
+      hourlyRate: parsedRate,
+      isMilestone: tskIsMilestone,
+      description: tskDescription.trim(),
+    };
     if (editingTask) {
-      onUpdateTask(editingTask.id, {
-        projectId: tskProjectId,
-        name: tskName.trim(),
-        status: tskStatus,
-        priority: tskPriority,
-        assignedUserId: tskAssigneeId,
-        dueDate: tskDueDate,
-        estimatedHours: parsedHours,
-        description: tskDescription.trim(),
-      });
+      onUpdateTask(editingTask.id, payload);
     } else {
-      onCreateTask({
-        projectId: tskProjectId,
-        name: tskName.trim(),
-        status: tskStatus,
-        priority: tskPriority,
-        assignedUserId: tskAssigneeId,
-        dueDate: tskDueDate,
-        estimatedHours: parsedHours,
-        description: tskDescription.trim(),
-      });
+      onCreateTask(payload);
     }
     setTaskModalOpen(false);
   };
@@ -558,11 +618,17 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
       status: config.taskStatuses[0] ?? 'Not Started',
       priority: quickPriority,
       assignedUserId: focusedMemberId ?? (quickAssigneeId || teamMembers[0]?.id || ''),
+      startDate: TODAY_ISO,
       dueDate: quickDueDate,
-      estimatedHours: 4,
+      estimatedHours: quickIsMilestone ? 2 : 4,
+      loggedHours: 0,
+      isBillable: true,
+      hourlyRate: config.defaultHourlyRate ?? 150,
+      isMilestone: quickIsMilestone,
       description: '',
     });
     setQuickTaskName('');
+    setQuickIsMilestone(false);
   };
 
   const activeStats = activeProject
@@ -571,9 +637,23 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
         completed: 0,
         overdue: 0,
         hours: 0,
+        loggedHours: 0,
+        billableAmount: 0,
+        milestonesTotal: 0,
+        milestonesDone: 0,
         progress: 0,
       }
-    : { total: 0, completed: 0, overdue: 0, hours: 0, progress: 0 };
+    : {
+        total: 0,
+        completed: 0,
+        overdue: 0,
+        hours: 0,
+        loggedHours: 0,
+        billableAmount: 0,
+        milestonesTotal: 0,
+        milestonesDone: 0,
+        progress: 0,
+      };
 
   const activeLead = activeProject ? memberMap.get(activeProject.assignedUserId) : undefined;
   const focusedMember = focusedMemberId ? memberMap.get(focusedMemberId) : undefined;
@@ -683,18 +763,34 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
       <aside className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
         {/* Projects Section */}
         <div className="p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-xs font-semibold text-slate-500 tracking-wide">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-xs font-semibold text-slate-500 tracking-wide truncate">
               {config.projectLabelPlural}
             </h2>
-            <button
-              type="button"
-              onClick={() => openNewProjectModal()}
-              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New {config.projectLabelSingular}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onApplyTemplate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTemplateProjectName('');
+                    setTemplateModalOpen(true);
+                  }}
+                  title="Launch project from template"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Template
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openNewProjectModal()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New
+              </button>
+            </div>
           </div>
 
           {projects.length === 0 ? (
@@ -1046,8 +1142,8 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* 4-Column Summary Strip & Progress Bar */}
-            <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-4">
+            {/* Summary Strip & Progress Bar */}
+            <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-5 gap-4">
               <div>
                 <span className="block text-xs text-slate-500">Total Tasks</span>
                 <span className="text-lg font-semibold text-slate-900 tabular-nums">
@@ -1061,19 +1157,23 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                 </span>
               </div>
               <div>
-                <span className="block text-xs text-slate-500">Overdue</span>
-                <span
-                  className={`text-lg font-semibold tabular-nums ${
-                    activeStats.overdue > 0 ? 'text-rose-600' : 'text-slate-900'
-                  }`}
-                >
-                  {activeStats.overdue}
+                <span className="block text-xs text-slate-500">Milestones</span>
+                <span className="text-lg font-semibold text-amber-700 tabular-nums inline-flex items-center gap-1.5">
+                  <Flag className="w-3.5 h-3.5" />
+                  {activeStats.milestonesDone}/{activeStats.milestonesTotal}
                 </span>
               </div>
               <div>
-                <span className="block text-xs text-slate-500">Planned Effort</span>
+                <span className="block text-xs text-slate-500">Hours Logged</span>
                 <span className="text-lg font-semibold text-slate-900 tabular-nums">
-                  {activeStats.hours}h
+                  {activeStats.loggedHours}h{' '}
+                  <span className="text-xs font-normal text-slate-500">/ {activeStats.hours}h est</span>
+                </span>
+              </div>
+              <div>
+                <span className="block text-xs text-slate-500">Billable Value</span>
+                <span className="text-lg font-semibold text-slate-900 tabular-nums">
+                  ${activeStats.billableAmount.toLocaleString()}
                 </span>
               </div>
             </div>
@@ -1120,16 +1220,31 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
             <FolderOpen className="w-10 h-10 text-slate-300 mx-auto mb-3" />
             <h2 className="text-lg font-semibold text-slate-900">No projects created yet</h2>
             <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-              Create your first project to organize deliverables, add tasks inside it, and assign them to team members.
+              Create your first project or launch from a structured delivery template with pre-built milestones.
             </p>
-            <button
-              type="button"
-              onClick={() => openNewProjectModal()}
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Create First {config.projectLabelSingular}
-            </button>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {onApplyTemplate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTemplateProjectName('');
+                    setTemplateModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Launch from Template
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openNewProjectModal()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Create First {config.projectLabelSingular}
+              </button>
+            </div>
           </div>
         )}
 
@@ -1440,6 +1555,18 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   aria-label="Quick add due date"
                   className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-700 tabular-nums focus:bg-white focus:outline-none"
                 />
+                {config.enableMilestones !== false && (
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-md cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={quickIsMilestone}
+                      onChange={(e) => setQuickIsMilestone(e.target.checked)}
+                      className="rounded border-slate-300 text-amber-600"
+                    />
+                    <Flag className="w-3 h-3 text-amber-600" />
+                    Milestone
+                  </label>
+                )}
                 <button
                   type="submit"
                   disabled={!quickTaskName.trim()}
@@ -1479,6 +1606,18 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   >
                     <Columns3 className="w-3.5 h-3.5" />
                     Kanban
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('timeline')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      viewMode === 'timeline'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <CalendarRange className="w-3.5 h-3.5" />
+                    Timeline
                   </button>
                   <button
                     type="button"
@@ -1680,7 +1819,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                           onClick={() => handleSort('estimatedHours')}
                           className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                         >
-                          Est. Hours
+                          Time (Logged / Est)
                           {sortField === 'estimatedHours' ? (
                             sortDir === 'asc' ? (
                               <ArrowUp className="w-3 h-3" />
@@ -1701,6 +1840,8 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                       const parentProject = projectMap.get(task.projectId);
                       const isDone = task.status === config.completedStatus;
                       const overdue = isTaskOverdue(task);
+                      const logged = task.loggedHours ?? 0;
+                      const rate = task.hourlyRate ?? config.defaultHourlyRate ?? 150;
                       return (
                         <tr
                           key={task.id}
@@ -1725,17 +1866,28 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                                 {isDone && <Check className="w-3 h-3" />}
                               </button>
                               <div className="min-w-0">
-                                <button
-                                  type="button"
-                                  onClick={() => openEditTaskModal(task)}
-                                  className={`text-left font-medium transition-colors cursor-pointer ${
-                                    isDone
-                                      ? 'line-through text-slate-400 hover:text-slate-600'
-                                      : 'text-slate-900 hover:text-blue-600'
-                                  }`}
-                                >
-                                  {task.name}
-                                </button>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {task.isMilestone && (
+                                    <span
+                                      title="Project Milestone"
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-semibold"
+                                    >
+                                      <Flag className="w-2.5 h-2.5" />
+                                      Milestone
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditTaskModal(task)}
+                                    className={`text-left font-medium transition-colors cursor-pointer ${
+                                      isDone
+                                        ? 'line-through text-slate-400 hover:text-slate-600'
+                                        : 'text-slate-900 hover:text-blue-600'
+                                    }`}
+                                  >
+                                    {task.name}
+                                  </button>
+                                </div>
                                 {task.description && (
                                   <p className="text-xs text-slate-500 truncate max-w-md mt-0.5">
                                     {task.description}
@@ -1822,7 +1974,33 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                           </td>
 
                           <td className="py-2.5 px-3 whitespace-nowrap text-xs text-slate-600 text-right tabular-nums">
-                            {task.estimatedHours}h
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <span>
+                                <strong className="font-medium text-slate-800">{logged}h</strong> / {task.estimatedHours}h
+                              </span>
+                              {task.isBillable !== false && config.enableTimeTracking !== false && (
+                                <span
+                                  title={`Billable at $${rate}/hr`}
+                                  className="inline-flex items-center text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1"
+                                >
+                                  <DollarSign className="w-2.5 h-2.5" />
+                                </span>
+                              )}
+                              {config.enableTimeTracking !== false && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateTask(task.id, {
+                                      loggedHours: Math.round((logged + 0.5) * 10) / 10,
+                                    })
+                                  }
+                                  title="Quick log +0.5h"
+                                  className="px-1.5 py-0.5 text-[10px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded cursor-pointer"
+                                >
+                                  +0.5h
+                                </button>
+                              )}
+                            </div>
                           </td>
 
                           <td className="py-2.5 pl-3 pr-6 whitespace-nowrap text-right">
@@ -1943,7 +2121,13 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                                   <GripVertical className="w-3.5 h-3.5 text-slate-300 shrink-0 mt-0.5" />
                                 </div>
 
-                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                  {task.isMilestone && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-semibold">
+                                      <Flag className="w-2.5 h-2.5" />
+                                      Milestone
+                                    </span>
+                                  )}
                                   <span className={getPriorityTextClass(task.priority)}>
                                     {task.priority}
                                   </span>
@@ -1955,6 +2139,10 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                                   >
                                     {task.dueDate || 'No date'}
                                     {overdue ? ' (Overdue)' : ''}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums">
+                                    {task.loggedHours ?? 0}/{task.estimatedHours}h
                                   </span>
                                 </div>
 
@@ -2020,6 +2208,229 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   })}
                 </div>
               </div>
+            ) : viewMode === 'timeline' ? (
+              (() => {
+                const DAY_MS = 86400000;
+                const parseDay = (iso?: string): number | null => {
+                  if (!iso) return null;
+                  const t = Date.parse(`${iso}T00:00:00Z`);
+                  return Number.isNaN(t) ? null : t;
+                };
+                const formatShort = (ms: number) =>
+                  new Date(ms).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    timeZone: 'UTC',
+                  });
+
+                const ranges = scopedTasks.map((t) => {
+                  const endMs = parseDay(t.dueDate) ?? parseDay(activeProject?.targetEndDate) ?? Date.parse(`${TODAY_ISO}T00:00:00Z`) + 5 * DAY_MS;
+                  const startMs = parseDay(t.startDate) ?? Math.min(endMs - 4 * DAY_MS, parseDay(activeProject?.startDate) ?? endMs - 4 * DAY_MS);
+                  return {
+                    task: t,
+                    startMs: Math.min(startMs, endMs),
+                    endMs: Math.max(startMs + DAY_MS, endMs),
+                  };
+                });
+
+                const allPoints: number[] = [];
+                if (activeProject?.startDate) {
+                  const pStart = parseDay(activeProject.startDate);
+                  if (pStart !== null) allPoints.push(pStart);
+                }
+                if (activeProject?.targetEndDate) {
+                  const pEnd = parseDay(activeProject.targetEndDate);
+                  if (pEnd !== null) allPoints.push(pEnd);
+                }
+                if (activeProject?.launchDate) {
+                  const pLaunch = parseDay(activeProject.launchDate);
+                  if (pLaunch !== null) allPoints.push(pLaunch);
+                }
+                ranges.forEach((r) => {
+                  allPoints.push(r.startMs, r.endMs);
+                });
+
+                const rawMin = allPoints.length > 0 ? Math.min(...allPoints) : Date.parse(`${TODAY_ISO}T00:00:00Z`);
+                const rawMax = allPoints.length > 0 ? Math.max(...allPoints) : rawMin + 14 * DAY_MS;
+                const minMs = rawMin - 2 * DAY_MS;
+                const maxMs = Math.max(rawMax + 2 * DAY_MS, minMs + 14 * DAY_MS);
+                const spanMs = maxMs - minMs;
+                const pctOf = (ms: number) => Math.max(0, Math.min(100, ((ms - minMs) / spanMs) * 100));
+
+                const tickCount = 6;
+                const ticks = Array.from({ length: tickCount + 1 }, (_, i) => {
+                  const ms = minMs + (spanMs * i) / tickCount;
+                  return { ms, left: (i / tickCount) * 100, label: formatShort(ms) };
+                });
+                const todayMs = Date.parse(`${TODAY_ISO}T00:00:00Z`);
+                const todayPct = todayMs >= minMs && todayMs <= maxMs ? pctOf(todayMs) : null;
+                const launchMs = parseDay(activeProject?.launchDate);
+                const launchPct = launchMs !== null && launchMs >= minMs && launchMs <= maxMs ? pctOf(launchMs) : null;
+
+                return (
+                  <div className="p-6 overflow-x-auto">
+                    <div className="min-w-[760px] border border-slate-200 rounded-lg bg-white overflow-hidden">
+                      {/* Timeline Header */}
+                      <div className="flex border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
+                        <div className="w-64 shrink-0 px-4 py-2.5 border-r border-slate-200">
+                          Deliverable / Assignee
+                        </div>
+                        <div className="flex-1 relative h-9">
+                          {ticks.map((tk, idx) => (
+                            <span
+                              key={idx}
+                              style={{ left: `${tk.left}%` }}
+                              className={`absolute top-2.5 whitespace-nowrap tabular-nums ${
+                                idx === ticks.length - 1
+                                  ? '-translate-x-full pr-2'
+                                  : idx === 0
+                                  ? 'pl-2'
+                                  : '-translate-x-1/2'
+                              }`}
+                            >
+                              {tk.label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Timeline Rows */}
+                      <div className="divide-y divide-slate-100 relative">
+                        {ranges.map(({ task, startMs, endMs }) => {
+                          const assignee = memberMap.get(task.assignedUserId);
+                          const isDone = task.status === config.completedStatus;
+                          const overdue = isTaskOverdue(task);
+                          const leftPct = pctOf(startMs);
+                          const widthPct = Math.max(3, pctOf(endMs) - leftPct);
+                          const barColor = isDone
+                            ? 'bg-emerald-500 hover:bg-emerald-600'
+                            : overdue
+                            ? 'bg-rose-500 hover:bg-rose-600'
+                            : task.status.toLowerCase().includes('progress')
+                            ? 'bg-blue-600 hover:bg-blue-700'
+                            : 'bg-slate-400 hover:bg-slate-500';
+
+                          return (
+                            <div key={task.id} className="flex items-center hover:bg-slate-50/60">
+                              <div className="w-64 shrink-0 px-4 py-2.5 border-r border-slate-200 flex items-center justify-between gap-2 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditTaskModal(task)}
+                                  className="text-left min-w-0 flex-1 cursor-pointer group"
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    {task.isMilestone && (
+                                      <Flag className="w-3 h-3 text-amber-600 shrink-0" />
+                                    )}
+                                    <span
+                                      className={`block truncate text-xs font-medium group-hover:text-blue-600 ${
+                                        isDone ? 'line-through text-slate-400' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {task.name}
+                                    </span>
+                                  </span>
+                                  <span className="block truncate text-[11px] text-slate-500 tabular-nums">
+                                    {assignee?.name ?? 'Unassigned'} · {task.loggedHours ?? 0}/{task.estimatedHours}h
+                                  </span>
+                                </button>
+                              </div>
+
+                              <div className="flex-1 relative h-11 px-1">
+                                {/* Grid background ticks */}
+                                {ticks.slice(1, -1).map((tk, i) => (
+                                  <div
+                                    key={i}
+                                    style={{ left: `${tk.left}%` }}
+                                    className="absolute inset-y-0 border-l border-slate-100 pointer-events-none"
+                                  />
+                                ))}
+                                {todayPct !== null && (
+                                  <div
+                                    style={{ left: `${todayPct}%` }}
+                                    title="Today"
+                                    className="absolute inset-y-0 border-l border-dashed border-blue-400/70 pointer-events-none"
+                                  />
+                                )}
+                                {launchPct !== null && (
+                                  <div
+                                    style={{ left: `${launchPct}%` }}
+                                    title={`Project Launch: ${activeProject?.launchDate}`}
+                                    className="absolute inset-y-0 border-l border-dashed border-emerald-500/70 pointer-events-none"
+                                  />
+                                )}
+
+                                {task.isMilestone ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditTaskModal(task)}
+                                    style={{ left: `${pctOf(endMs)}%` }}
+                                    title={`${task.name} (Milestone · ${task.dueDate})`}
+                                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 flex items-center gap-1.5 group cursor-pointer"
+                                  >
+                                    <span
+                                      className={`w-3.5 h-3.5 rotate-45 border-2 border-white shadow-xs block ${
+                                        isDone ? 'bg-emerald-500' : 'bg-amber-500'
+                                      }`}
+                                    />
+                                    <span className="text-[10px] font-semibold text-amber-800 bg-amber-50/90 border border-amber-200 px-1.5 py-0.5 rounded whitespace-nowrap">
+                                      {formatShort(endMs)}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditTaskModal(task)}
+                                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                                    title={`${task.name} (${formatShort(startMs)} – ${formatShort(endMs)})`}
+                                    className={`absolute top-1/2 -translate-y-1/2 h-6 rounded px-2 text-left text-[11px] font-medium text-white shadow-xs transition-colors flex items-center justify-between gap-1 overflow-hidden cursor-pointer ${barColor}`}
+                                  >
+                                    <span className="truncate">{task.name}</span>
+                                    <span className="text-[10px] opacity-85 shrink-0 tabular-nums">
+                                      {task.status === config.completedStatus ? 'Done' : `${task.estimatedHours}h`}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Timeline Legend */}
+                      <div className="px-4 py-2.5 bg-slate-50/80 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-600">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block" />
+                            Completed
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-blue-600 inline-block" />
+                            In Progress
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-slate-400 inline-block" />
+                            Planned
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-rose-500 inline-block" />
+                            Overdue
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rotate-45 bg-amber-500 inline-block" />
+                            Milestone
+                          </span>
+                        </div>
+                        {activeProject?.launchDate && (
+                          <span className="text-emerald-700 font-medium tabular-nums">
+                            Launch Target: {activeProject.launchDate}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
               /* By Member Workload Breakdown */
               <div className="divide-y divide-slate-200">
@@ -2027,6 +2438,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   const memberTasks = scopedTasks.filter((t) => t.assignedUserId === member.id);
                   if (memberTasks.length === 0 && focusedMemberId) return null;
                   const totalHours = memberTasks.reduce((sum, t) => sum + t.estimatedHours, 0);
+                  const loggedHours = memberTasks.reduce((sum, t) => sum + (t.loggedHours ?? 0), 0);
                   const doneCount = memberTasks.filter(
                     (t) => t.status === config.completedStatus
                   ).length;
@@ -2047,7 +2459,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                                 {doneCount}/{memberTasks.length} completed
                               </span>
                               <span className="mx-1.5" aria-hidden="true">·</span>
-                              <span className="tabular-nums">{totalHours}h estimated</span>
+                              <span className="tabular-nums">{loggedHours}h logged / {totalHours}h est</span>
                             </p>
                           </div>
                         </div>
@@ -2570,7 +2982,18 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Start Date
+                      </label>
+                      <input
+                        type="date"
+                        value={tskStartDate}
+                        onChange={(e) => setTskStartDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md tabular-nums"
+                      />
+                    </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
                         Due Date
@@ -2584,7 +3007,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Estimated Hours
+                        Est. Hours
                       </label>
                       <input
                         type="number"
@@ -2593,6 +3016,66 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                         value={tskHours}
                         onChange={(e) => setTskHours(e.target.value)}
                         className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Logged Hours
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTskLoggedHours((prev) =>
+                              String(Math.round(((Number.parseFloat(prev) || 0) + 1) * 10) / 10)
+                            )
+                          }
+                          className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+                        >
+                          +1h
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.25"
+                        value={tskLoggedHours}
+                        onChange={(e) => setTskLoggedHours(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center bg-slate-50 border border-slate-200 rounded-md p-3">
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tskIsMilestone}
+                        onChange={(e) => setTskIsMilestone(e.target.checked)}
+                        className="rounded border-slate-300 text-amber-600"
+                      />
+                      <Flag className="w-3.5 h-3.5 text-amber-600" />
+                      Mark as Milestone
+                    </label>
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tskIsBillable}
+                        onChange={(e) => setTskIsBillable(e.target.checked)}
+                        className="rounded border-slate-300 text-emerald-600"
+                      />
+                      Billable Task
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-slate-600 whitespace-nowrap">Rate ($/hr)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="5"
+                        disabled={!tskIsBillable}
+                        value={tskHourlyRate}
+                        onChange={(e) => setTskHourlyRate(e.target.value)}
+                        className="w-24 px-2.5 py-1 text-xs border border-slate-200 rounded bg-white disabled:opacity-50 tabular-nums"
                       />
                     </div>
                   </div>
@@ -2999,6 +3482,124 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Launch Project from Template Modal */}
+      {templateModalOpen && onApplyTemplate && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="template-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-2xl shadow-lg max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-blue-600" />
+                <h2 id="template-modal-title" className="text-base font-semibold text-slate-900">
+                  Launch {config.projectLabelSingular} from Template
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTemplateModalOpen(false)}
+                aria-label="Close modal"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  New {config.projectLabelSingular} Name (optional)
+                </label>
+                <input
+                  type="text"
+                  value={templateProjectName}
+                  onChange={(e) => setTemplateProjectName(e.target.value)}
+                  placeholder="Leave blank to use template title..."
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+
+              <div className="space-y-2.5">
+                {PROJECT_TEMPLATES.map((tpl) => {
+                  const isChosen = selectedTemplateId === tpl.id;
+                  const milestoneCount = tpl.tasks.filter((t) => t.isMilestone).length;
+                  const estHours = tpl.tasks.reduce((s, t) => s + t.estimatedHours, 0);
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => setSelectedTemplateId(tpl.id)}
+                      className={`w-full text-left p-4 rounded-lg border transition-colors cursor-pointer ${
+                        isChosen
+                          ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-600'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-sm font-semibold text-slate-900">{tpl.name}</span>
+                          <span className="ml-2 text-[11px] font-medium text-slate-500">
+                            {tpl.category}
+                          </span>
+                        </div>
+                        <span className="text-xs text-slate-600 tabular-nums">
+                          {tpl.tasks.length} tasks · {milestoneCount} milestones · {estHours}h est
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1">{tpl.description}</p>
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {tpl.tasks.map((t, idx) => (
+                          <span
+                            key={idx}
+                            className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border ${
+                              t.isMilestone
+                                ? 'bg-amber-50 border-amber-200 text-amber-800 font-medium'
+                                : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {t.isMilestone && <Flag className="w-2.5 h-2.5" />}
+                            {t.name}
+                          </span>
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-slate-50/70 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTemplateModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen =
+                    PROJECT_TEMPLATES.find((t) => t.id === selectedTemplateId) ??
+                    PROJECT_TEMPLATES[0];
+                  if (chosen) {
+                    onApplyTemplate(chosen, templateProjectName.trim() || undefined);
+                    setTemplateModalOpen(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Create from Template
+              </button>
             </div>
           </div>
         </div>
