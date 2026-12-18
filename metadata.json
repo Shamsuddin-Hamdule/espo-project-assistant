@@ -1,0 +1,6 @@
+{
+  "name": "EspoProject Studio",
+  "description": "EspoCRM Project & Task Management extension builder, interactive workspace preview, and installable package generator.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
