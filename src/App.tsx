@@ -80,11 +80,48 @@ function loadInitialState(): Required<StoredState> {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredState>;
       if (parsed.config && parsed.projects && parsed.tasks && parsed.teamMembers) {
+        const reservedBuiltIns = new Set([
+          'Task',
+          'Meeting',
+          'Call',
+          'Email',
+          'Note',
+          'Account',
+          'Lead',
+          'Opportunity',
+          'Contact',
+          'Case',
+          'Document',
+          'User',
+          'Team',
+        ]);
+        const minCurrentVersion = '1.8.0';
+        const parseVer = (v?: string) =>
+          String(v || '0.0.0')
+            .split('.')
+            .slice(0, 3)
+            .map((n) => Number.parseInt(n, 10) || 0);
+        const savedParts = parseVer(parsed.config.version);
+        const targetParts = parseVer(minCurrentVersion);
+        const isOlderVersion =
+          savedParts[0] < targetParts[0] ||
+          (savedParts[0] === targetParts[0] && savedParts[1] < targetParts[1]) ||
+          (savedParts[0] === targetParts[0] &&
+            savedParts[1] === targetParts[1] &&
+            savedParts[2] < targetParts[2]);
         const migratedConfig: ExtensionConfig = {
           ...DEFAULT_EXTENSION_CONFIG,
           ...parsed.config,
+          version: isOlderVersion ? minCurrentVersion : parsed.config.version || minCurrentVersion,
+          projectEntityName: reservedBuiltIns.has(parsed.config.projectEntityName)
+            ? 'Project'
+            : parsed.config.projectEntityName || 'Project',
+          taskEntityName: reservedBuiltIns.has(parsed.config.taskEntityName)
+            ? 'ProjectTask'
+            : parsed.config.taskEntityName || 'ProjectTask',
           enableParentLink: parsed.config.enableParentLink ?? true,
           enableCrmAssistant: parsed.config.enableCrmAssistant ?? true,
+          enablePersonalApiKeys: parsed.config.enablePersonalApiKeys ?? true,
           parentEntityTypes:
             Array.isArray(parsed.config.parentEntityTypes) &&
             parsed.config.parentEntityTypes.length > 0

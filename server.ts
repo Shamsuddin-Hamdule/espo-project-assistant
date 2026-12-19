@@ -866,9 +866,9 @@ async function startServer() {
       }
 
       const detectedProjectEntity =
-        scopes.find((s) => ['Project', 'CProject', 'DeliveryProject'].includes(s)) || 'Project';
+        ['Project', 'CProject', 'DeliveryProject'].find((s) => scopes.includes(s)) || 'Project';
       const detectedTaskEntity =
-        scopes.find((s) => ['ProjectTask', 'CTask', 'Task'].includes(s)) || 'ProjectTask';
+        ['ProjectTask', 'CProjectTask', 'CTask'].find((s) => scopes.includes(s)) || 'ProjectTask';
 
       res.json({
         ok: true,

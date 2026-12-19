@@ -219,6 +219,11 @@ export const ExtensionConfigPanel: React.FC<ExtensionConfigPanelProps> = ({
                 }
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-md"
               />
+              {config.taskEntityName === 'Task' && (
+                <p className="mt-1 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  <strong>Task</strong> is a built-in EspoCRM entity. Export automatically uses <strong>ProjectTask</strong> so your native Tasks tab stays separate.
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -580,6 +585,23 @@ export const ExtensionConfigPanel: React.FC<ExtensionConfigPanelProps> = ({
               </div>
             )}
           </div>
+
+          <label className="flex items-start gap-3 py-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.enablePersonalApiKeys ?? true}
+              onChange={(e) => update('enablePersonalApiKeys', e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>
+              <span className="block text-sm font-medium text-slate-800">
+                Enable Personal API Keys for Individual Users (<span className="font-mono">My API Keys</span>)
+              </span>
+              <span className="block text-xs text-slate-500">
+                Adds a navbar key button so each user can generate and revoke their own <span className="font-mono">epk_...</span> API keys (hashed with SHA-256) and call <span className="font-mono">/api/v1/MyApi/&lt;Entity&gt;</span> as themselves — keeping their exact Roles, Teams, and <span className="font-mono">createdBy</span>/<span className="font-mono">modifiedBy</span> attribution. Includes an Admin kill-switch and key list under <span className="font-mono">Administration → Personal API Keys</span>.
+              </span>
+            </span>
+          </label>
 
           <label className="flex items-start gap-3 py-2 cursor-pointer">
             <input

@@ -91,9 +91,25 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setDraft(updatedConn);
       onUpdateConnection(updatedConn);
 
+      const reservedBuiltIns = new Set([
+        'Task',
+        'Meeting',
+        'Call',
+        'Email',
+        'Note',
+        'Account',
+        'Lead',
+        'Opportunity',
+        'Contact',
+        'Case',
+        'Document',
+        'User',
+        'Team',
+      ]);
       let nextConfig = config;
       if (
         res.detectedProjectEntity &&
+        !reservedBuiltIns.has(res.detectedProjectEntity) &&
         res.detectedProjectEntity !== config.projectEntityName
       ) {
         nextConfig = {
@@ -103,6 +119,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       }
       if (
         res.detectedTaskEntity &&
+        !reservedBuiltIns.has(res.detectedTaskEntity) &&
         res.detectedTaskEntity !== config.taskEntityName
       ) {
         nextConfig = {

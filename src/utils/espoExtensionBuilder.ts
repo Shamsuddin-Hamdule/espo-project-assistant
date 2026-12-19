@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { ExtensionConfig, GeneratedExtensionFile } from '../types/espo';
+import { buildPersonalApiKeyFiles } from './personalApiKeysBuilder';
 
 function sanitizeIdentifier(value: string, fallback: string): string {
   const cleaned = value.replace(/[^a-zA-Z0-9]/g, '');
@@ -41,8 +42,29 @@ function buildStatusStyleMap(statuses: string[], completedStatus: string): Recor
 export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedExtensionFile[] {
   const moduleName = sanitizeIdentifier(rawConfig.moduleName, 'ProjectManagement');
   const kebabModule = toKebabCase(moduleName) || 'project-management';
-  const projectEntity = sanitizeIdentifier(rawConfig.projectEntityName, 'Project');
-  const taskEntity = sanitizeIdentifier(rawConfig.taskEntityName, 'ProjectTask');
+  const reservedBuiltInEntities = new Set([
+    'Task',
+    'Meeting',
+    'Call',
+    'Email',
+    'Note',
+    'Account',
+    'Lead',
+    'Opportunity',
+    'Contact',
+    'Case',
+    'Document',
+    'User',
+    'Team',
+  ]);
+  const rawProjectCandidate = sanitizeIdentifier(rawConfig.projectEntityName, 'Project');
+  const projectEntity = reservedBuiltInEntities.has(rawProjectCandidate)
+    ? 'Project'
+    : rawProjectCandidate;
+  const rawTaskCandidate = sanitizeIdentifier(rawConfig.taskEntityName, 'ProjectTask');
+  const taskEntity = reservedBuiltInEntities.has(rawTaskCandidate)
+    ? 'ProjectTask'
+    : rawTaskCandidate;
   const taskPanelKebab = toKebabCase(taskEntity) || 'project-task';
 
   const statuses =
@@ -59,6 +81,7 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
   const enableActivityPosts = rawConfig.enableActivityPosts ?? true;
   const enableParentLink = rawConfig.enableParentLink ?? true;
   const enableCrmAssistant = rawConfig.enableCrmAssistant ?? true;
+  const enablePersonalApiKeys = rawConfig.enablePersonalApiKeys ?? true;
   const enableMilestones = rawConfig.enableMilestones ?? true;
   const enableTimeTracking = rawConfig.enableTimeTracking ?? true;
   const defaultHourlyRate = Number.isFinite(rawConfig.defaultHourlyRate)
@@ -87,7 +110,7 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
     summary: 'Extension package manifest read by EspoCRM Extension Manager during upload.',
     content: prettyJson({
       name: rawConfig.extensionName || 'Project & Task Management',
-      version: rawConfig.version || '1.1.0',
+      version: rawConfig.version || '1.8.0',
       acceptableVersions: [minEspo],
       php: [minPhp],
       releaseDate: new Date().toISOString().slice(0, 10),
@@ -1864,8 +1887,10 @@ ${
   files.push({
     path: `${projectClientPanelBase}/project-tasks.js`,
     language: 'javascript',
-    summary: `Adds an inline Add & Assign Task bar and List | Timeline Gantt switcher directly inside the ${projectEntity} detail panel.`,
+    summary: `Adds an inline Add & Assign Task bar and List | Cards | Calendar | Timeline switcher directly inside the ${projectEntity} detail panel.`,
     content: `define('custom:views/${kebabModule}/${projectPanelKebab}/panels/project-tasks', ['views/record/panels/relationship', 'custom:views/${kebabModule}/timeline/renderer'], (RelationshipPanelView, TimelineRenderer) => {
+    const TASK_STATUSES = ${JSON.stringify(statuses)};
+
     return class extends RelationshipPanelView {
         setup() {
             super.setup();
@@ -1873,8 +1898,25 @@ ${
             this._loadingQuickUsers = false;
             this._submittingQuickTask = false;
             this._viewMode = 'list';
-            this._timelineTasks = null;
-            this._loadingTimeline = false;
+            this._panelTasks = null;
+            this._loadingPanelTasks = false;
+            this._panelTasksError = '';
+            this._filterPreset = 'all';
+            this._filterSearch = '';
+            this._filterAssignee = 'all';
+            this._bulkOpen = false;
+            const now = new Date();
+            this._calendarYear = now.getFullYear();
+            this._calendarMonth = now.getMonth();
+            this._calendarAutoJumped = false;
+            if (this.model) {
+                this.listenTo(this.model, 'after:relate', () => {
+                    this._panelTasks = null;
+                    if (this._viewMode !== 'list') {
+                        this.loadPanelTasks(true);
+                    }
+                });
+            }
         }
 
         afterRender() {
@@ -1883,8 +1925,11 @@ ${
             try {
                 this.mountViewModeToggle();
                 this.applyViewMode();
-            } catch (_) {
-                // Always keep native relationship list visible if timeline toggle fails
+            } catch (err) {
+                if (typeof console !== 'undefined' && console.error) {
+                    console.error('[ProjectTasksPanel] Failed to mount view toggle:', err);
+                }
+                // Always keep native relationship list visible if custom view toggle fails
                 this._viewMode = 'list';
                 this.$el.find('.list-container').css('display', '');
             }
@@ -1894,81 +1939,488 @@ ${
             return (val) => this.getHelper().escapeString(String(val ?? ''));
         }
 
+        getTodayIso() {
+            const d = new Date();
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return y + '-' + m + '-' + day;
+        }
+
+        refreshAfterTaskChange() {
+            const listView = typeof this.getView === 'function' ? this.getView('list') : null;
+            const targetCollection = (listView && listView.collection) || this.collection;
+
+            const refreshes = [];
+            if (targetCollection && typeof targetCollection.fetch === 'function') {
+                refreshes.push(targetCollection.fetch());
+            } else if (typeof this.actionRefresh === 'function') {
+                this.actionRefresh();
+            }
+            if (this.model && typeof this.model.fetch === 'function') {
+                refreshes.push(this.model.fetch());
+            }
+            this._panelTasks = null;
+            if (this._viewMode !== 'list') {
+                refreshes.push(this.loadPanelTasks(true));
+            }
+            return Promise.allSettled(refreshes);
+        }
+
+        openCreateTaskModal(defaultDueDate) {
+            if (!this.model || !this.model.id) return;
+            if (!this.getAcl().check('${taskEntity}', 'create')) {
+                Espo.Ui.error('You do not have permission to create ${safeTaskPlural.toLowerCase()}.');
+                return;
+            }
+
+            const attributes = {
+                projectId: this.model.id,
+                projectName: this.model.get('name') || '',
+                status: '${safeDefaultStatus}',
+            };
+            const teamsIds = this.model.get('teamsIds');
+            const teamsNames = this.model.get('teamsNames');
+            if (Array.isArray(teamsIds) && teamsIds.length > 0) {
+                attributes.teamsIds = teamsIds;
+                if (teamsNames && typeof teamsNames === 'object') {
+                    attributes.teamsNames = teamsNames;
+                }
+            }
+            if (defaultDueDate && /^\\d{4}-\\d{2}-\\d{2}$/.test(String(defaultDueDate))) {
+                attributes.dueDate = String(defaultDueDate);
+            }
+
+            const viewName = this.getMetadata().get('clientDefs.${taskEntity}.modalViews.edit') || 'views/modals/edit';
+
+            Espo.Ui.notify(this.translate('loading', 'messages'));
+            this.createView('quickCreate', viewName, {
+                scope: '${taskEntity}',
+                attributes: attributes,
+                relate: {
+                    model: this.model,
+                    link: 'project',
+                },
+            }, (view) => {
+                view.render();
+                Espo.Ui.notify(false);
+                this.listenToOnce(view, 'after:save', () => {
+                    view.close();
+                    Espo.Ui.success('${safeTaskSingular} created in ' + (this.model.get('name') || '${safeProjectSingular}'));
+                    this.refreshAfterTaskChange();
+                });
+            });
+        }
+
+        getWeekAheadIso() {
+            const d = new Date();
+            d.setDate(d.getDate() + 7);
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return y + '-' + m + '-' + day;
+        }
+
+        getFilteredPanelTasks() {
+            const all = Array.isArray(this._panelTasks) ? this._panelTasks : [];
+            const today = this.getTodayIso();
+            const weekAhead = this.getWeekAheadIso();
+            const preset = this._filterPreset || 'all';
+            const q = String(this._filterSearch || '').trim().toLowerCase();
+            const assignee = this._filterAssignee || 'all';
+
+            return all.filter((t) => {
+                const status = String(t.status || '');
+                const isDone = status === '${safeCompletedStatus}';
+                const due = t.dueDate ? String(t.dueDate).slice(0, 10) : '';
+                if (preset === 'open' && isDone) return false;
+                if (preset === 'overdue' && (isDone || !due || due >= today)) return false;
+                if (preset === 'dueSoon' && (isDone || !due || due < today || due > weekAhead)) return false;
+                if (preset === 'milestones' && !t.isMilestone) return false;
+                if (assignee !== 'all' && String(t.assignedUserId || '') !== assignee) return false;
+                if (q) {
+                    const hay = (String(t.name || '') + ' ' + String(t.description || '') + ' ' + String(t.assignedUserName || '')).toLowerCase();
+                    if (hay.indexOf(q) === -1) return false;
+                }
+                return true;
+            });
+        }
+
+        parseBulkChecklist(raw, defaultDueDate) {
+            const out = [];
+            String(raw || '').split(/\\r?\\n/).forEach((rawLine) => {
+                let line = rawLine.trim();
+                if (!line) return;
+                line = line.replace(/^(?:[-*•]|\\d+[.)])\\s*/, '').replace(/^\\[[ xX]?\\]\\s*/, '').trim();
+                if (!line) return;
+
+                let priority = 'Normal';
+                if (/!(?:urgent|p0|critical)\\b/i.test(line)) {
+                    priority = 'Urgent';
+                    line = line.replace(/!(?:urgent|p0|critical)\\b/ig, '');
+                } else if (/!(?:high|p1)\\b/i.test(line)) {
+                    priority = 'High';
+                    line = line.replace(/!(?:high|p1)\\b/ig, '');
+                } else if (/!(?:low|p3)\\b/i.test(line)) {
+                    priority = 'Low';
+                    line = line.replace(/!(?:low|p3)\\b/ig, '');
+                } else if (/!(?:normal|med|medium|p2)\\b/i.test(line)) {
+                    priority = 'Normal';
+                    line = line.replace(/!(?:normal|med|medium|p2)\\b/ig, '');
+                }
+
+                let isMilestone = false;
+                if (/#milestone\\b/i.test(line)) {
+                    isMilestone = true;
+                    line = line.replace(/#milestone\\b/ig, '');
+                }
+
+                let dueDate = defaultDueDate || '';
+                const dateMatch = line.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);
+                if (dateMatch) {
+                    dueDate = dateMatch[1];
+                    line = line.replace(dateMatch[0], '');
+                }
+
+                let estimatedHours = isMilestone ? 2 : 4;
+                const hoursMatch = line.match(/\\b(\\d+(?:\\.\\d+)?)\\s*h(?:rs?|ours?)?\\b/i);
+                if (hoursMatch) {
+                    const parsedH = parseFloat(hoursMatch[1]);
+                    estimatedHours = isNaN(parsedH) ? 0 : Math.max(0, parsedH);
+                    line = line.replace(hoursMatch[0], '');
+                }
+
+                const name = line.replace(/\\s+/g, ' ').trim();
+                if (!name) return;
+                out.push({
+                    name: name,
+                    priority: priority,
+                    isMilestone: isMilestone,
+                    estimatedHours: estimatedHours,
+                    dueDate: dueDate,
+                });
+            });
+            return out;
+        }
+
         mountViewModeToggle() {
             if (!this.model || !this.model.id) return;
             if (this.$el.find('.project-task-view-toggle').length > 0) return;
 
+            const canCreate = this.getAcl().check('${taskEntity}', 'create');
+            const bulkBtnHtml = canCreate
+                ? '<button type="button" class="btn btn-default btn-xs task-bulk-toggle"><span class="fas fa-tasks" style="margin-right:4px;"></span>Bulk Add</button>'
+                : '';
+            const createBtnHtml = canCreate
+                ? '<button type="button" class="btn btn-primary btn-xs task-create-in-project"><span class="fas fa-plus" style="margin-right:4px;"></span>Create ${safeTaskSingular}</button>'
+                : '';
+
             const $toggle = $(
-                '<div class="project-task-view-toggle" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">' +
+                '<div class="project-task-view-toggle" data-panel-version="1.8.0" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
                     '<div class="btn-group btn-group-xs" role="group" aria-label="Task view mode">' +
                         '<button type="button" class="btn btn-default task-mode-btn" data-mode="list"><span class="fas fa-list" style="margin-right:4px;"></span>List</button>' +
+                        '<button type="button" class="btn btn-default task-mode-btn" data-mode="cards"><span class="fas fa-th-large" style="margin-right:4px;"></span>Cards</button>' +
+                        '<button type="button" class="btn btn-default task-mode-btn" data-mode="calendar"><span class="fas fa-calendar-alt" style="margin-right:4px;"></span>Calendar</button>' +
                         '<button type="button" class="btn btn-default task-mode-btn" data-mode="timeline"><span class="fas fa-stream" style="margin-right:4px;"></span>Timeline</button>' +
                     '</div>' +
-                    '<button type="button" class="btn btn-default btn-xs task-timeline-refresh" style="display:none;"><span class="fas fa-sync-alt" style="margin-right:4px;"></span>Refresh Timeline</button>' +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                        '<button type="button" class="btn btn-default btn-xs task-custom-refresh" style="display:none;"><span class="fas fa-sync-alt" style="margin-right:4px;"></span>Refresh</button>' +
+                        bulkBtnHtml +
+                        createBtnHtml +
+                    '</div>' +
                 '</div>'
             );
 
-            const $wrap = $('<div class="project-timeline-wrap" style="display:none;margin-bottom:8px;"></div>');
+            const $bulkWrap = $('<div class="project-bulk-add-wrap" style="display:none;margin-bottom:10px;padding:12px;border:1px solid var(--panel-border-color,#cbd5e1);border-radius:8px;background:var(--panel-bg,#f8fafc);"></div>');
+            const $filterBar = $('<div class="project-custom-filter-bar" style="display:none;margin-bottom:10px;"></div>');
+            const $wrap = $('<div class="project-custom-tasks-wrap" style="display:none;margin-bottom:8px;"></div>');
 
             const $listContainer = this.$el.find('.list-container');
             if ($listContainer.length > 0) {
                 $toggle.insertBefore($listContainer);
+                $bulkWrap.insertAfter($toggle);
+                $filterBar.insertAfter($bulkWrap);
                 $wrap.insertAfter($listContainer);
             } else {
-                this.$el.append($toggle);
-                this.$el.append($wrap);
+                const $quickBar = this.$el.find('.quick-assign-task-bar');
+                if ($quickBar.length > 0) {
+                    $toggle.insertAfter($quickBar);
+                    $bulkWrap.insertAfter($toggle);
+                    $filterBar.insertAfter($bulkWrap);
+                    $wrap.insertAfter($filterBar);
+                } else {
+                    this.$el.prepend($wrap);
+                    this.$el.prepend($filterBar);
+                    this.$el.prepend($bulkWrap);
+                    this.$el.prepend($toggle);
+                }
             }
 
             $toggle.find('.task-mode-btn').on('click', (e) => {
-                const mode = $(e.currentTarget).attr('data-mode') === 'timeline' ? 'timeline' : 'list';
+                const rawMode = String($(e.currentTarget).attr('data-mode') || 'list');
+                const mode = ['list', 'cards', 'calendar', 'timeline'].includes(rawMode) ? rawMode : 'list';
                 if (mode === this._viewMode) return;
                 this._viewMode = mode;
                 this.applyViewMode();
-                if (mode === 'timeline') {
-                    this.loadAndRenderTimeline(true);
+                if (mode !== 'list') {
+                    this.loadPanelTasks(false);
                 }
             });
 
-            $toggle.find('.task-timeline-refresh').on('click', () => {
-                this.loadAndRenderTimeline(true);
+            $toggle.find('.task-custom-refresh').on('click', () => {
+                this.loadPanelTasks(true);
+            });
+
+            $toggle.find('.task-create-in-project').on('click', () => {
+                this.openCreateTaskModal();
+            });
+
+            $toggle.find('.task-bulk-toggle').on('click', () => {
+                this._bulkOpen = !this._bulkOpen;
+                this.renderBulkDrawer($bulkWrap);
+            });
+        }
+
+        renderBulkDrawer($bulkWrap) {
+            if (!$bulkWrap || !$bulkWrap.length) return;
+            if (!this._bulkOpen) {
+                $bulkWrap.hide().empty();
+                return;
+            }
+            const esc = this.getEscFn();
+            const currentUser = this.getUser();
+            const currentUserId = currentUser ? (currentUser.id || '') : '';
+            const currentUserName = currentUser ? (currentUser.get('name') || currentUser.get('userName') || 'Me') : 'Me';
+            const users = Array.isArray(this._quickUsers) && this._quickUsers.length > 0
+                ? this._quickUsers
+                : (currentUserId ? [{ id: currentUserId, name: currentUserName }] : []);
+
+            let userOpts = '<option value="">Unassigned</option>';
+            users.forEach((u) => {
+                const sel = u.id === currentUserId ? ' selected' : '';
+                userOpts += '<option value="' + esc(u.id) + '"' + sel + '>' + esc(u.name || u.userName || u.id) + '</option>';
+            });
+
+            $bulkWrap.html(
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">' +
+                    '<div><strong style="font-size:12.5px;">Bulk Add ${safeTaskPlural} from Checklist</strong>' +
+                    '<div style="font-size:11px;opacity:0.7;">Paste one task per line. Optional tags: <code>!urgent</code>, <code>!high</code>, <code>!low</code>, <code>#milestone</code>, <code>4h</code>, <code>YYYY-MM-DD</code></div></div>' +
+                    '<button type="button" class="btn btn-default btn-xs bulk-close-btn">&times;</button>' +
+                '</div>' +
+                '<textarea class="form-control input-sm bulk-checklist-input" rows="4" placeholder="- Finalize sitemap !high 2h&#10;- Design homepage hero !urgent #milestone ' + esc(this.getWeekAheadIso()) + '&#10;- QA mobile layout 4h" style="font-family:monospace;font-size:11.5px;margin-bottom:8px;"></textarea>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">' +
+                        '<select class="form-control input-sm bulk-assignee-sel" style="width:170px;">' + userOpts + '</select>' +
+                        '<input type="date" class="form-control input-sm bulk-due-input" value="' + esc(this.getWeekAheadIso()) + '" style="width:145px;" title="Default Due Date">' +
+                        '<span class="bulk-preview-count" style="font-size:11.5px;opacity:0.75;">0 tasks detected</span>' +
+                    '</div>' +
+                    '<button type="button" class="btn btn-primary btn-xs bulk-submit-btn" disabled>Create All Tasks</button>' +
+                '</div>'
+            ).show();
+
+            const $ta = $bulkWrap.find('.bulk-checklist-input');
+            const $due = $bulkWrap.find('.bulk-due-input');
+            const $assignee = $bulkWrap.find('.bulk-assignee-sel');
+            const $count = $bulkWrap.find('.bulk-preview-count');
+            const $submit = $bulkWrap.find('.bulk-submit-btn');
+
+            const updatePreview = () => {
+                const parsed = this.parseBulkChecklist($ta.val(), String($due.val() || ''));
+                $count.text(parsed.length + (parsed.length === 1 ? ' task detected' : ' tasks detected'));
+                $submit.prop('disabled', parsed.length === 0);
+            };
+
+            $ta.on('input', updatePreview);
+            $due.on('change', updatePreview);
+
+            $bulkWrap.find('.bulk-close-btn').on('click', () => {
+                this._bulkOpen = false;
+                $bulkWrap.hide().empty();
+            });
+
+            $submit.on('click', () => {
+                const items = this.parseBulkChecklist($ta.val(), String($due.val() || ''));
+                if (items.length === 0) return;
+
+                const assignedUserId = String($assignee.val() || '').trim();
+                const assignedUserName = assignedUserId ? $assignee.find('option:selected').text().trim() : '';
+                const teamsIds = this.model.get('teamsIds');
+                const teamsNames = this.model.get('teamsNames');
+
+                $submit.prop('disabled', true);
+                $ta.prop('disabled', true);
+
+                let created = 0;
+                let failed = 0;
+                const runNext = (idx) => {
+                    if (idx >= items.length) {
+                        this._bulkOpen = false;
+                        $bulkWrap.hide().empty();
+                        if (created > 0) {
+                            Espo.Ui.success('Created ' + created + ' ${safeTaskPlural.toLowerCase()} in ' + (this.model.get('name') || '${safeProjectSingular}') + (failed > 0 ? ' (' + failed + ' failed)' : ''));
+                            this.refreshAfterTaskChange();
+                        } else {
+                            Espo.Ui.error('Could not create tasks. Check required fields and permissions.');
+                        }
+                        return;
+                    }
+                    $submit.text('Creating ' + (idx + 1) + '/' + items.length + '...');
+                    const item = items[idx];
+                    const payload = {
+                        name: item.name,
+                        status: '${safeDefaultStatus}',
+                        priority: item.priority,
+                        estimatedHours: item.estimatedHours,
+                        projectId: this.model.id,
+                        projectName: this.model.get('name') || null,
+                    };
+                    ${enableMilestones ? 'if (item.isMilestone) payload.isMilestone = true;' : ''}
+                    if (item.dueDate) payload.dueDate = item.dueDate;
+                    if (assignedUserId) {
+                        payload.assignedUserId = assignedUserId;
+                        if (assignedUserName) payload.assignedUserName = assignedUserName;
+                    }
+                    if (Array.isArray(teamsIds) && teamsIds.length > 0) {
+                        payload.teamsIds = teamsIds;
+                        if (teamsNames && typeof teamsNames === 'object') payload.teamsNames = teamsNames;
+                    }
+                    Espo.Ajax.postRequest('${taskEntity}', payload).then(() => {
+                        created++;
+                    }).catch(() => {
+                        failed++;
+                    }).finally(() => {
+                        if (!this.isRemoved()) runNext(idx + 1);
+                    });
+                };
+                runNext(0);
+            });
+
+            $ta.trigger('focus');
+        }
+
+        renderFilterBar() {
+            const $bar = this.$el.find('.project-custom-filter-bar');
+            if (!$bar.length) return;
+            if (this._viewMode === 'list' || !Array.isArray(this._panelTasks)) {
+                $bar.hide();
+                return;
+            }
+            const esc = this.getEscFn();
+            const all = this._panelTasks;
+            const today = this.getTodayIso();
+            const weekAhead = this.getWeekAheadIso();
+            let completed = 0;
+            let overdue = 0;
+            let dueSoon = 0;
+            let milestones = 0;
+            const assigneesMap = {};
+            all.forEach((t) => {
+                const isDone = String(t.status || '') === '${safeCompletedStatus}';
+                const due = t.dueDate ? String(t.dueDate).slice(0, 10) : '';
+                if (isDone) completed++;
+                else if (due && due < today) overdue++;
+                else if (due && due >= today && due <= weekAhead) dueSoon++;
+                if (t.isMilestone) milestones++;
+                if (t.assignedUserId) {
+                    assigneesMap[String(t.assignedUserId)] = String(t.assignedUserName || t.assignedUserId);
+                }
+            });
+            const pct = all.length > 0 ? Math.round((completed / all.length) * 100) : 0;
+
+            const presets = [
+                { id: 'all', label: 'All (' + all.length + ')' },
+                { id: 'open', label: 'Open (' + (all.length - completed) + ')' },
+                { id: 'overdue', label: 'Overdue (' + overdue + ')' },
+                { id: 'dueSoon', label: 'Due 7d (' + dueSoon + ')' },
+            ];
+            ${enableMilestones ? "presets.push({ id: 'milestones', label: 'Milestones (' + milestones + ')' });" : ''}
+
+            let presetHtml = '<div class="btn-group btn-group-xs">';
+            presets.forEach((p) => {
+                const cls = this._filterPreset === p.id ? 'btn-primary' : 'btn-default';
+                presetHtml += '<button type="button" class="btn ' + cls + ' task-preset-btn" data-preset="' + esc(p.id) + '">' + esc(p.label) + '</button>';
+            });
+            presetHtml += '</div>';
+
+            let assigneeOpts = '<option value="all">All Assignees</option>';
+            Object.keys(assigneesMap).forEach((uid) => {
+                const sel = this._filterAssignee === uid ? ' selected' : '';
+                assigneeOpts += '<option value="' + esc(uid) + '"' + sel + '>' + esc(assigneesMap[uid]) + '</option>';
+            });
+
+            $bar.html(
+                '<div style="display:flex;flex-direction:column;gap:7px;padding:8px 10px;border:1px solid var(--panel-border-color,#e2e8f0);border-radius:6px;background:var(--panel-bg,#f8fafc);">' +
+                    '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;">' +
+                        '<strong style="font-variant-numeric:tabular-nums;">' + completed + '/' + all.length + ' done (' + pct + '%)</strong>' +
+                        '<div style="flex:1;min-width:120px;height:6px;background:rgba(148,163,184,0.25);border-radius:3px;overflow:hidden;">' +
+                            '<div style="height:100%;width:' + pct + '%;background:' + (pct === 100 ? '#10b981' : '#2563eb') + ';transition:width 0.2s;"></div>' +
+                        '</div>' +
+                        (overdue > 0 ? '<span style="color:#be123c;font-weight:600;font-variant-numeric:tabular-nums;">' + overdue + ' overdue</span>' : '') +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+                        presetHtml +
+                        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                            '<input type="text" class="form-control input-sm task-filter-search" placeholder="Filter tasks..." value="' + esc(this._filterSearch || '') + '" style="height:26px;width:145px;font-size:11px;">' +
+                            '<select class="form-control input-sm task-filter-assignee" style="height:26px;width:140px;font-size:11px;">' + assigneeOpts + '</select>' +
+                        '</div>' +
+                    '</div>' +
+                '</div>'
+            ).show();
+
+            $bar.find('.task-preset-btn').on('click', (e) => {
+                this._filterPreset = String($(e.currentTarget).attr('data-preset') || 'all');
+                this.renderActiveCustomView();
+            });
+            $bar.find('.task-filter-search').on('input', (e) => {
+                this._filterSearch = String($(e.currentTarget).val() || '');
+                const $wrap = this.$el.find('.project-custom-tasks-wrap');
+                if (this._viewMode === 'cards') this.renderCards($wrap);
+                else if (this._viewMode === 'calendar') this.renderCalendar($wrap);
+                else if (this._viewMode === 'timeline') this.renderTimeline($wrap);
+            });
+            $bar.find('.task-filter-assignee').on('change', (e) => {
+                this._filterAssignee = String($(e.currentTarget).val() || 'all');
+                this.renderActiveCustomView();
             });
         }
 
         applyViewMode() {
-            const isTimeline = this._viewMode === 'timeline';
+            const isList = this._viewMode === 'list';
             this.$el.find('.task-mode-btn').each((_, btn) => {
                 const active = $(btn).attr('data-mode') === this._viewMode;
                 $(btn).toggleClass('btn-primary', active).toggleClass('btn-default', !active);
             });
-            this.$el.find('.task-timeline-refresh').toggle(isTimeline);
+            this.$el.find('.task-custom-refresh').toggle(!isList);
             const $listContainer = this.$el.find('.list-container');
             if ($listContainer.length > 0) {
-                $listContainer.css('display', isTimeline ? 'none' : '');
+                $listContainer.css('display', isList ? '' : 'none');
             }
-            const $wrap = this.$el.find('.project-timeline-wrap');
-            $wrap.toggle(isTimeline);
-            if (isTimeline) {
-                if (Array.isArray(this._timelineTasks)) {
-                    this.renderTimeline();
+            const $wrap = this.$el.find('.project-custom-tasks-wrap');
+            $wrap.toggle(!isList);
+            if (isList) {
+                this.$el.find('.project-custom-filter-bar').hide();
+            } else {
+                if (Array.isArray(this._panelTasks)) {
+                    this.renderActiveCustomView();
                 } else {
-                    this.loadAndRenderTimeline(false);
+                    this.loadPanelTasks(false);
                 }
             }
         }
 
-        loadAndRenderTimeline(force) {
+        loadPanelTasks(force) {
             if (!this.model || !this.model.id) return Promise.resolve();
-            if (this._loadingTimeline) return Promise.resolve();
-            if (!force && Array.isArray(this._timelineTasks)) {
-                this.renderTimeline();
+            if (this._loadingPanelTasks) return Promise.resolve();
+            if (!force && Array.isArray(this._panelTasks)) {
+                this.renderActiveCustomView();
                 return Promise.resolve();
             }
-            const $wrap = this.$el.find('.project-timeline-wrap');
-            if ($wrap.length && !Array.isArray(this._timelineTasks)) {
-                $wrap.html('<div style="padding:18px;font-size:12px;opacity:0.7;">Loading ${safeTaskPlural.toLowerCase()} timeline...</div>');
+            const $wrap = this.$el.find('.project-custom-tasks-wrap');
+            if ($wrap.length && !Array.isArray(this._panelTasks)) {
+                $wrap.html('<div style="padding:18px;font-size:12px;opacity:0.7;">Loading ${safeTaskPlural.toLowerCase()}...</div>');
             }
-            this._loadingTimeline = true;
-            this._timelineError = '';
+            this._loadingPanelTasks = true;
+            this._panelTasksError = '';
             return TimelineRenderer.fetchAllPaginated('${taskEntity}', {
                 orderBy: 'dueDate',
                 order: 'asc',
@@ -1978,31 +2430,340 @@ ${
                     value: this.model.id,
                 }],
             }, 500).then((list) => {
-                this._timelineTasks = Array.isArray(list) ? list : [];
+                this._panelTasks = Array.isArray(list) ? list : [];
             }).catch((err) => {
                 const listView = typeof this.getView === 'function' ? this.getView('list') : null;
                 const coll = (listView && listView.collection) || this.collection;
                 if (coll && Array.isArray(coll.models) && coll.models.length > 0) {
-                    this._timelineTasks = coll.models.map((m) => (m && typeof m.toJSON === 'function' ? m.toJSON() : m));
+                    this._panelTasks = coll.models.map((m) => (m && typeof m.toJSON === 'function' ? m.toJSON() : m));
                 } else {
-                    this._timelineTasks = [];
-                    this._timelineError = (err && err.message) ? String(err.message) : 'Could not load timeline tasks.';
+                    this._panelTasks = [];
+                    this._panelTasksError = (err && err.message) ? String(err.message) : 'Could not load tasks.';
                 }
             }).finally(() => {
-                this._loadingTimeline = false;
-                if (!this.isRemoved() && this._viewMode === 'timeline') {
-                    this.renderTimeline();
+                this._loadingPanelTasks = false;
+                if (!this.isRemoved() && this._viewMode !== 'list') {
+                    this.renderActiveCustomView();
                 }
             });
         }
 
-        renderTimeline() {
-            const $wrap = this.$el.find('.project-timeline-wrap');
+        renderActiveCustomView() {
+            const $wrap = this.$el.find('.project-custom-tasks-wrap');
             if (!$wrap.length) return;
-            if (this._timelineError) {
-                $wrap.html('<div class="alert alert-warning" style="font-size:12px;margin:0;">' + this.getEscFn()(this._timelineError) + '</div>');
+            if (this._panelTasksError) {
+                this.$el.find('.project-custom-filter-bar').hide();
+                $wrap.html('<div class="alert alert-warning" style="font-size:12px;margin:0;">' + this.getEscFn()(this._panelTasksError) + '</div>');
                 return;
             }
+            this.renderFilterBar();
+            if (this._viewMode === 'cards') {
+                this.renderCards($wrap);
+            } else if (this._viewMode === 'calendar') {
+                this.renderCalendar($wrap);
+            } else if (this._viewMode === 'timeline') {
+                this.renderTimeline($wrap);
+            }
+        }
+
+        getStatusAccent(status, isOverdue) {
+            const lower = String(status || '').toLowerCase();
+            if (status === '${safeCompletedStatus}' || lower.includes('complete')) {
+                return { bg: 'rgba(16,185,129,0.12)', border: '#6ee7b7', text: '#065f46' };
+            }
+            if (isOverdue) {
+                return { bg: 'rgba(244,63,94,0.12)', border: '#fda4af', text: '#9f1239' };
+            }
+            if (lower.includes('progress') || lower.includes('active')) {
+                return { bg: 'rgba(59,130,246,0.12)', border: '#93c5fd', text: '#1e40af' };
+            }
+            if (lower.includes('review') || lower.includes('hold')) {
+                return { bg: 'rgba(245,158,11,0.12)', border: '#fcd34d', text: '#92400e' };
+            }
+            return { bg: 'rgba(148,163,184,0.14)', border: '#cbd5e1', text: 'var(--text-color,#334155)' };
+        }
+
+        renderCards($wrap) {
+            const esc = this.getEscFn();
+            const tasks = this.getFilteredPanelTasks();
+            const canCreate = this.getAcl().check('${taskEntity}', 'create');
+            if (tasks.length === 0) {
+                const totalCount = Array.isArray(this._panelTasks) ? this._panelTasks.length : 0;
+                const msg = totalCount > 0
+                    ? 'No ${safeTaskPlural.toLowerCase()} match the active filter.'
+                    : 'No ${safeTaskPlural.toLowerCase()} in this ${safeProjectSingular.toLowerCase()} yet.';
+                const emptyBtn = (totalCount === 0 && canCreate)
+                    ? '<div style="margin-top:10px;"><button type="button" class="btn btn-primary btn-xs task-card-create-empty"><span class="fas fa-plus" style="margin-right:4px;"></span>Create ${safeTaskSingular}</button></div>'
+                    : '';
+                $wrap.html('<div style="padding:20px;text-align:center;font-size:12px;opacity:0.75;border:1px dashed var(--panel-border-color,#cbd5e1);border-radius:8px;">' + msg + emptyBtn + '</div>');
+                $wrap.find('.task-card-create-empty').on('click', () => this.openCreateTaskModal());
+                return;
+            }
+
+            const today = this.getTodayIso();
+            const canEdit = this.getAcl().check('${taskEntity}', 'edit');
+
+            let html = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;">';
+            tasks.forEach((task) => {
+                const id = String(task.id || '');
+                const name = String(task.name || 'Untitled');
+                const status = String(task.status || '${safeDefaultStatus}');
+                const priority = String(task.priority || 'Normal');
+                const assignee = String(task.assignedUserName || 'Unassigned');
+                const dueDate = task.dueDate ? String(task.dueDate).slice(0, 10) : '';
+                const hours = task.estimatedHours != null && Number(task.estimatedHours) > 0 ? Number(task.estimatedHours) + 'h' : '';
+                const isDone = status === '${safeCompletedStatus}';
+                const isOverdue = !isDone && Boolean(dueDate) && dueDate < today;
+                const isMilestone = Boolean(task.isMilestone);
+                const desc = task.description ? String(task.description).trim() : '';
+                const shortDesc = desc.length > 95 ? desc.slice(0, 95) + '...' : desc;
+                const accent = this.getStatusAccent(status, isOverdue);
+
+                html += '<div data-task-card-id="' + esc(id) + '" style="border:1px solid ' + (isOverdue ? '#fda4af' : 'var(--panel-border-color,#e2e8f0)') + ';border-radius:8px;padding:12px;background:var(--panel-bg,#ffffff);display:flex;flex-direction:column;justify-content:space-between;gap:10px;">';
+                html += '<div style="display:flex;flex-direction:column;gap:6px;">';
+                html += '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">';
+                html += '<a href="#${taskEntity}/view/' + esc(id) + '" style="font-weight:600;font-size:13px;line-height:1.35;' + (isDone ? 'text-decoration:line-through;opacity:0.65;' : '') + '">';
+                if (isMilestone) {
+                    html += '<span class="fas fa-flag" style="color:#d97706;margin-right:5px;font-size:11px;" title="Milestone"></span>';
+                }
+                html += esc(name) + '</a>';
+                html += '<span style="font-size:10px;font-weight:600;white-space:nowrap;opacity:0.8;">' + esc(priority) + '</span>';
+                html += '</div>';
+                if (shortDesc) {
+                    html += '<div style="font-size:11.5px;opacity:0.75;line-height:1.4;">' + esc(shortDesc) + '</div>';
+                }
+                html += '</div>';
+
+                html += '<div style="border-top:1px solid var(--panel-border-color,#f1f5f9);padding-top:8px;display:flex;flex-direction:column;gap:7px;">';
+                if (canEdit) {
+                    html += '<div style="display:flex;align-items:center;gap:6px;">';
+                    html += '<select class="form-control input-sm task-card-status" data-task-id="' + esc(id) + '" style="flex:1;height:26px;font-size:11px;padding:2px 6px;">';
+                    TASK_STATUSES.forEach((s) => {
+                        const sel = s === status ? ' selected' : '';
+                        html += '<option value="' + esc(s) + '"' + sel + '>' + esc(s) + '</option>';
+                    });
+                    html += '</select>';
+                    html += '<button type="button" class="btn btn-xs ' + (isDone ? 'btn-default' : 'btn-success') + ' task-card-toggle-done" data-task-id="' + esc(id) + '" data-is-done="' + (isDone ? '1' : '0') + '" title="' + (isDone ? 'Reopen task' : 'Mark complete') + '" style="height:26px;padding:2px 7px;">' + (isDone ? 'Reopen' : '&#10003; Done') + '</button>';
+                    ${enableTimeTracking ? `html += '<button type="button" class="btn btn-default btn-xs task-card-log-hour" data-task-id="' + esc(id) + '" title="Log +1 hour" style="height:26px;padding:2px 6px;">+1h</button>';` : ''}
+                    html += '</div>';
+                } else {
+                    html += '<span style="display:inline-block;align-self:flex-start;font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:4px;background:' + accent.bg + ';border:1px solid ' + accent.border + ';color:' + accent.text + ';">' + esc(status) + '</span>';
+                }
+
+                html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;opacity:0.85;">';
+                html += '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span class="fas fa-user" style="margin-right:4px;opacity:0.65;"></span>' + esc(assignee) + '</span>';
+                html += '<span style="white-space:nowrap;font-variant-numeric:tabular-nums;' + (isOverdue ? 'color:#be123c;font-weight:600;opacity:1;' : '') + '">';
+                if (hours) html += esc(hours) + ' &middot; ';
+                html += esc(dueDate || 'No date') + '</span>';
+                html += '</div>';
+                html += '</div>';
+                html += '</div>';
+            });
+            html += '</div>';
+
+            $wrap.html(html);
+
+            const applyTaskPatch = (taskId, patch, successMsg) => {
+                Espo.Ajax.patchRequest('${taskEntity}/' + encodeURIComponent(taskId), patch).then(() => {
+                    if (Array.isArray(this._panelTasks)) {
+                        const found = this._panelTasks.find((t) => String(t.id) === taskId);
+                        if (found) Object.assign(found, patch);
+                    }
+                    if (this.model && typeof this.model.fetch === 'function') {
+                        this.model.fetch();
+                    }
+                    const listView = typeof this.getView === 'function' ? this.getView('list') : null;
+                    const targetCollection = (listView && listView.collection) || this.collection;
+                    if (targetCollection && typeof targetCollection.fetch === 'function') {
+                        targetCollection.fetch();
+                    }
+                    Espo.Ui.success(successMsg);
+                    if (!this.isRemoved() && this._viewMode === 'cards') {
+                        this.renderFilterBar();
+                        this.renderCards($wrap);
+                    }
+                }).catch(() => {
+                    Espo.Ui.error('Could not update task.');
+                    if (!this.isRemoved() && this._viewMode === 'cards') {
+                        this.renderCards($wrap);
+                    }
+                });
+            };
+
+            $wrap.find('.task-card-status').on('change', (e) => {
+                const $sel = $(e.currentTarget);
+                const taskId = String($sel.attr('data-task-id') || '');
+                const newStatus = String($sel.val() || '');
+                if (!taskId || !newStatus) return;
+                $sel.prop('disabled', true);
+                applyTaskPatch(taskId, { status: newStatus }, 'Status updated to ' + newStatus);
+            });
+
+            $wrap.find('.task-card-toggle-done').on('click', (e) => {
+                const $btn = $(e.currentTarget);
+                const taskId = String($btn.attr('data-task-id') || '');
+                const wasDone = $btn.attr('data-is-done') === '1';
+                const nextStatus = wasDone ? '${safeDefaultStatus}' : '${safeCompletedStatus}';
+                if (!taskId) return;
+                $btn.prop('disabled', true);
+                applyTaskPatch(taskId, { status: nextStatus }, wasDone ? 'Task reopened' : 'Task marked complete');
+            });
+
+            $wrap.find('.task-card-log-hour').on('click', (e) => {
+                const $btn = $(e.currentTarget);
+                const taskId = String($btn.attr('data-task-id') || '');
+                if (!taskId || !Array.isArray(this._panelTasks)) return;
+                const found = this._panelTasks.find((t) => String(t.id) === taskId);
+                const current = found && Number.isFinite(Number(found.loggedHours)) ? Number(found.loggedHours) : 0;
+                const nextLogged = Math.round((current + 1) * 10) / 10;
+                $btn.prop('disabled', true);
+                applyTaskPatch(taskId, { loggedHours: nextLogged }, 'Logged +1h (' + nextLogged + 'h total)');
+            });
+        }
+
+        renderCalendar($wrap) {
+            const esc = this.getEscFn();
+            const tasks = this.getFilteredPanelTasks();
+            const today = this.getTodayIso();
+
+            // Auto-jump once to the nearest task month if current month has no tasks
+            if (!this._calendarAutoJumped) {
+                this._calendarAutoJumped = true;
+                const curPrefix = this._calendarYear + '-' + String(this._calendarMonth + 1).padStart(2, '0');
+                const hasCurrent = tasks.some((t) => t.dueDate && String(t.dueDate).startsWith(curPrefix));
+                if (!hasCurrent) {
+                    const dated = tasks
+                        .map((t) => (t.dueDate ? String(t.dueDate).slice(0, 10) : ''))
+                        .filter((d) => /^\\d{4}-\\d{2}-\\d{2}$/.test(d))
+                        .sort();
+                    if (dated.length > 0) {
+                        const parts = dated[0].split('-');
+                        this._calendarYear = parseInt(parts[0], 10);
+                        this._calendarMonth = parseInt(parts[1], 10) - 1;
+                    }
+                }
+            }
+
+            const year = this._calendarYear;
+            const month = this._calendarMonth;
+            const firstDay = new Date(Date.UTC(year, month, 1));
+            const startWeekday = firstDay.getUTCDay();
+            const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+            const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+            const monthLabel = monthNames[month] + ' ' + year;
+            const monthPrefix = year + '-' + String(month + 1).padStart(2, '0');
+
+            const tasksByDay = {};
+            const unscheduled = [];
+            let monthTaskCount = 0;
+
+            tasks.forEach((t) => {
+                const rawDue = t.dueDate ? String(t.dueDate).slice(0, 10) : '';
+                if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(rawDue)) {
+                    unscheduled.push(t);
+                    return;
+                }
+                if (rawDue.startsWith(monthPrefix)) monthTaskCount++;
+                if (!tasksByDay[rawDue]) tasksByDay[rawDue] = [];
+                tasksByDay[rawDue].push(t);
+            });
+
+            const cells = [];
+            for (let i = 0; i < startWeekday; i++) cells.push(null);
+            for (let d = 1; d <= daysInMonth; d++) {
+                cells.push({ day: d, iso: monthPrefix + '-' + String(d).padStart(2, '0') });
+            }
+            while (cells.length % 7 !== 0) cells.push(null);
+
+            let html = '<div>';
+            html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">';
+            html += '<div style="display:flex;align-items:center;gap:10px;">';
+            html += '<strong style="font-size:13px;">' + esc(monthLabel) + '</strong>';
+            html += '<span style="font-size:11.5px;opacity:0.7;">' + monthTaskCount + (monthTaskCount === 1 ? ' task due' : ' tasks due') + '</span>';
+            html += '</div>';
+            html += '<div class="btn-group btn-group-xs">';
+            html += '<button type="button" class="btn btn-default cal-nav-btn" data-cal-nav="prev">&laquo; Prev</button>';
+            html += '<button type="button" class="btn btn-default cal-nav-btn" data-cal-nav="today">Today</button>';
+            html += '<button type="button" class="btn btn-default cal-nav-btn" data-cal-nav="next">Next &raquo;</button>';
+            html += '</div></div>';
+
+            html += '<div style="border:1px solid var(--panel-border-color,#e2e8f0);border-radius:8px;overflow:hidden;">';
+            html += '<div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:rgba(148,163,184,0.1);border-bottom:1px solid var(--panel-border-color,#e2e8f0);font-size:11px;font-weight:600;opacity:0.8;">';
+            ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach((w) => {
+                html += '<div style="padding:6px 8px;border-right:1px solid var(--panel-border-color,#e2e8f0);">' + w + '</div>';
+            });
+            html += '</div>';
+
+            const canCreate = this.getAcl().check('${taskEntity}', 'create');
+            html += '<div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));">';
+            cells.forEach((cell) => {
+                if (!cell) {
+                    html += '<div style="min-height:84px;background:rgba(148,163,184,0.05);border-right:1px solid var(--panel-border-color,#eef2f6);border-bottom:1px solid var(--panel-border-color,#eef2f6);"></div>';
+                    return;
+                }
+                const isToday = cell.iso === today;
+                const dayTasks = tasksByDay[cell.iso] || [];
+                html += '<div style="min-height:84px;padding:5px;border-right:1px solid var(--panel-border-color,#eef2f6);border-bottom:1px solid var(--panel-border-color,#eef2f6);background:' + (isToday ? 'rgba(59,130,246,0.06)' : 'var(--panel-bg,#ffffff)') + ';min-width:0;">';
+                html += '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;"><span style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border-radius:10px;font-size:11px;font-weight:600;' + (isToday ? 'background:#2563eb;color:#ffffff;' : 'opacity:0.75;') + '">' + cell.day + '</span>';
+                if (canCreate) {
+                    html += '<button type="button" class="btn btn-link btn-xs cal-add-task-btn" data-cal-date="' + esc(cell.iso) + '" title="Create ${safeTaskSingular} due ' + esc(cell.iso) + '" style="padding:0 3px;line-height:1;opacity:0.55;"><span class="fas fa-plus" style="font-size:10px;"></span></button>';
+                }
+                html += '</div>';
+
+                const visible = dayTasks.slice(0, 3);
+                visible.forEach((t) => {
+                    const tid = String(t.id || '');
+                    const tname = String(t.name || 'Untitled');
+                    const tstatus = String(t.status || '');
+                    const isDone = tstatus === '${safeCompletedStatus}';
+                    const isOverdue = !isDone && cell.iso < today;
+                    const accent = this.getStatusAccent(tstatus, isOverdue);
+                    html += '<a href="#${taskEntity}/view/' + esc(tid) + '" title="' + esc(tname + ' - ' + tstatus) + '" style="display:block;font-size:10.5px;line-height:1.25;padding:2px 5px;margin-bottom:3px;border-radius:3px;border:1px solid ' + accent.border + ';background:' + accent.bg + ';color:' + accent.text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:' + (isDone ? 'line-through' : 'none') + ';">' + esc(tname) + '</a>';
+                });
+                if (dayTasks.length > 3) {
+                    html += '<div style="font-size:10px;opacity:0.65;padding-left:2px;">+' + (dayTasks.length - 3) + ' more</div>';
+                }
+                html += '</div>';
+            });
+            html += '</div></div>';
+
+            if (unscheduled.length > 0) {
+                html += '<div style="margin-top:10px;">';
+                html += '<div style="font-size:11px;font-weight:600;opacity:0.7;margin-bottom:5px;">Unscheduled (' + unscheduled.length + ')</div>';
+                html += '<div style="display:flex;flex-wrap:wrap;gap:6px;">';
+                unscheduled.forEach((t) => {
+                    html += '<a href="#${taskEntity}/view/' + esc(String(t.id || '')) + '" style="font-size:11px;padding:3px 8px;border-radius:4px;border:1px solid var(--panel-border-color,#cbd5e1);background:var(--panel-bg,#f8fafc);text-decoration:none;">' + esc(String(t.name || 'Untitled')) + '</a>';
+                });
+                html += '</div></div>';
+            }
+
+            html += '</div>';
+            $wrap.html(html);
+
+            $wrap.find('.cal-add-task-btn').on('click', (e) => {
+                const dateIso = String($(e.currentTarget).attr('data-cal-date') || '');
+                this.openCreateTaskModal(dateIso);
+            });
+
+            $wrap.find('.cal-nav-btn').on('click', (e) => {
+                const action = String($(e.currentTarget).attr('data-cal-nav') || '');
+                if (action === 'today') {
+                    const n = new Date();
+                    this._calendarYear = n.getFullYear();
+                    this._calendarMonth = n.getMonth();
+                } else {
+                    const delta = action === 'prev' ? -1 : 1;
+                    const next = new Date(Date.UTC(this._calendarYear, this._calendarMonth + delta, 1));
+                    this._calendarYear = next.getUTCFullYear();
+                    this._calendarMonth = next.getUTCMonth();
+                }
+                this.renderCalendar($wrap);
+            });
+        }
+
+        renderTimeline($wrap) {
+            const $target = $wrap || this.$el.find('.project-custom-tasks-wrap');
+            if (!$target.length) return;
             const proj = {
                 id: this.model.id,
                 name: this.model.get('name') || '${safeProjectSingular}',
@@ -2011,7 +2772,7 @@ ${
                 launchDate: this.model.get('launchDate') || null,
             };
             const html = TimelineRenderer.renderTimelineHtml({
-                tasks: this._timelineTasks || [],
+                tasks: this.getFilteredPanelTasks(),
                 projectsById: { [proj.id]: proj },
                 activeProject: proj,
                 completedStatus: '${safeCompletedStatus}',
@@ -2020,7 +2781,7 @@ ${
                 showProjectName: false,
                 esc: this.getEscFn(),
             });
-            $wrap.html(html);
+            $target.html(html);
         }
 
         mountQuickAssignBar() {
@@ -2178,30 +2939,13 @@ ${
                     $name.val('');
                     $dueDate.val('');
 
-                    const listView = typeof this.getView === 'function' ? this.getView('list') : null;
-                    const targetCollection = (listView && listView.collection) || this.collection;
-
-                    const refreshes = [];
-                    if (targetCollection && typeof targetCollection.fetch === 'function') {
-                        refreshes.push(targetCollection.fetch());
-                    } else if (typeof this.actionRefresh === 'function') {
-                        this.actionRefresh();
-                    }
-                    if (this.model && typeof this.model.fetch === 'function') {
-                        refreshes.push(this.model.fetch());
-                    }
-                    this._timelineTasks = null;
-                    if (this._viewMode === 'timeline') {
-                        refreshes.push(this.loadAndRenderTimeline(true));
-                    }
-
                     Espo.Ui.success(
                         assignedUserName
-                            ? 'Task created and assigned to ' + assignedUserName
-                            : 'Task created in ${safeProjectSingular}'
+                            ? '${safeTaskSingular} created and assigned to ' + assignedUserName
+                            : '${safeTaskSingular} created in ${safeProjectSingular}'
                     );
 
-                    return Promise.allSettled(refreshes);
+                    return this.refreshAfterTaskChange();
                 }).catch(() => {
                     if (!this.isRemoved()) {
                         Espo.Ui.error('Failed to create task. Check required fields and permissions.');
@@ -2227,23 +2971,36 @@ ${
   void safeTaskPlural;
 
 
-  // 12d. Global Navbar Chat & Voice Assistant inside EspoCRM
-  if (enableCrmAssistant) {
+  // 12d. Global Navbar Chat & Voice Assistant + Personal API Keys inside EspoCRM
+  if (enableCrmAssistant || enablePersonalApiKeys) {
+    const navbarItems: Record<string, unknown> = {};
+    if (enablePersonalApiKeys) {
+      navbarItems.personalApiKeys = {
+        view: `custom:views/${kebabModule}/site/navbar/my-api-keys`,
+        class: 'dropdown',
+        order: 5,
+      };
+    }
+    if (enableCrmAssistant) {
+      navbarItems.projectAssistant = {
+        view: `custom:views/${kebabModule}/site/navbar/assistant`,
+        class: 'dropdown',
+        order: 6,
+      };
+    }
+
     files.push({
       path: `${basePath}/Resources/metadata/app/clientNavbar.json`,
       language: 'json',
-      summary: 'Adds the Project Chat & Voice Assistant icon to the EspoCRM top navigation bar.',
+      summary:
+        'Adds enabled navbar tools (Personal API Keys and/or Project Chat & Voice Assistant) to EspoCRM.',
       content: prettyJson({
-        items: {
-          projectAssistant: {
-            view: `custom:views/${kebabModule}/site/navbar/assistant`,
-            class: 'dropdown',
-            order: 6,
-          },
-        },
+        items: navbarItems,
       }),
     });
+  }
 
+  if (enableCrmAssistant) {
     files.push({
       path: `files/client/custom/src/views/${kebabModule}/site/navbar/assistant.js`,
       language: 'javascript',
@@ -2260,114 +3017,10 @@ ${
         defaultStatus,
         completedStatus,
         parentEntityTypes: [...parentEntityTypes],
-          aiProxyUrl: assistantAiProxyUrl,
-          allowUserAiOverride: assistantAllowUserOverride,
-          whatsappBotNumber: (rawConfig.whatsappBotNumber || '').trim(),
-          defaultHourlyRate,
-        }),
-    });
-
-    // 12e. Admin-level global AI Proxy settings (visible to all logged-in users, editable only by Admins)
-    files.push({
-      path: `${basePath}/Resources/metadata/entityDefs/Settings.json`,
-      language: 'json',
-      summary: 'Adds organization-wide CRM Assistant AI Proxy fields to EspoCRM Settings (stored in config.php).',
-      content: prettyJson({
-        fields: {
-          crmAssistantAiEnabled: {
-            type: 'bool',
-            default: Boolean(assistantAiProxyUrl),
-          },
-          crmAssistantAiProxyUrl: {
-            type: 'varchar',
-            maxLength: 500,
-            default: assistantAiProxyUrl || null,
-          },
-          crmAssistantAllowUserOverride: {
-            type: 'bool',
-            default: assistantAllowUserOverride,
-          },
-        },
-      }),
-    });
-
-    files.push({
-      path: `${basePath}/Resources/metadata/app/config.json`,
-      language: 'json',
-      summary: 'Exposes CRM Assistant AI Proxy defaults to all logged-in users while keeping edits Admin-only.',
-      content: prettyJson({
-        params: {
-          crmAssistantAiEnabled: {
-            level: 'default',
-          },
-          crmAssistantAiProxyUrl: {
-            level: 'default',
-          },
-          crmAssistantAllowUserOverride: {
-            level: 'default',
-          },
-        },
-      }),
-    });
-
-    files.push({
-      path: `${basePath}/Resources/metadata/app/adminPanel.json`,
-      language: 'json',
-      summary: 'Adds the CRM Assistant AI Proxy settings page under EspoCRM Administration.',
-      content: prettyJson({
-        crmAssistant: {
-          label: 'CRM Assistant',
-          order: 120,
-          itemList: [
-            {
-              url: '#Admin/crmAssistantSettings',
-              label: 'CRM Assistant AI Proxy',
-              iconClass: 'fas fa-robot',
-              description: 'crmAssistantSettingsDescription',
-              recordView: `custom:views/${kebabModule}/admin/assistant-settings`,
-            },
-          ],
-        },
-      }),
-    });
-
-    files.push({
-      path: `${basePath}/Resources/i18n/en_US/Admin.json`,
-      language: 'json',
-      summary: 'Labels and descriptions for the CRM Assistant Administration panel.',
-      content: prettyJson({
-        labels: {
-          'CRM Assistant': 'CRM Assistant',
-          'CRM Assistant AI Proxy': 'CRM Assistant AI Proxy',
-        },
-        descriptions: {
-          crmAssistantSettingsDescription:
-            'Configure the organization-wide AI Proxy URL and defaults for all CRM Assistant users.',
-        },
-        keywords: {
-          crmAssistant: 'ai, assistant, gemini, proxy, chat, voice',
-        },
-      }),
-    });
-
-    files.push({
-      path: `${basePath}/Resources/i18n/en_US/Settings.json`,
-      language: 'json',
-      summary: 'Field labels and tooltips for global CRM Assistant AI Proxy settings.',
-      content: prettyJson({
-        fields: {
-          crmAssistantAiEnabled: 'Enable AI Proxy for All Users',
-          crmAssistantAiProxyUrl: 'AI Proxy Base URL',
-          crmAssistantAllowUserOverride: 'Allow Per-User AI Proxy Override',
-        },
-        tooltips: {
-          crmAssistantAiEnabled:
-            'Turns on Gemini-powered natural language intent parsing globally for all logged-in users.',
-          crmAssistantAiProxyUrl:
-            'Base URL of your EspoProject Studio server (for example https://your-studio-host.example).',
-          crmAssistantAllowUserOverride:
-            'When unchecked, every user inherits the admin-configured URL without needing individual setup.',
-        },
+        aiProxyUrl: assistantAiProxyUrl,
+        allowUserAiOverride: assistantAllowUserOverride,
+        whatsappBotNumber: (rawConfig.whatsappBotNumber || '').trim(),
+        defaultHourlyRate,
       }),
     });
 
@@ -2379,6 +3032,143 @@ ${
         kebabModule,
         defaultAiProxyUrl: assistantAiProxyUrl,
         defaultAllowUserOverride: assistantAllowUserOverride,
+      }),
+    });
+  }
+
+  if (enablePersonalApiKeys) {
+    files.push(
+      ...buildPersonalApiKeyFiles({
+        moduleName,
+        kebabModule,
+        basePath,
+      })
+    );
+  }
+
+  // 12e. Merged Admin-level Settings, config exposure, adminPanel & i18n
+  if (enableCrmAssistant || enablePersonalApiKeys) {
+    const settingsFields: Record<string, unknown> = {};
+    const configParams: Record<string, unknown> = {};
+    const adminItemList: Record<string, unknown>[] = [];
+    const adminLabels: Record<string, string> = {};
+    const adminDescriptions: Record<string, string> = {};
+    const settingsFieldLabels: Record<string, string> = {};
+    const settingsTooltips: Record<string, string> = {};
+
+    if (enableCrmAssistant) {
+      settingsFields.crmAssistantAiEnabled = {
+        type: 'bool',
+        default: Boolean(assistantAiProxyUrl),
+      };
+      settingsFields.crmAssistantAiProxyUrl = {
+        type: 'varchar',
+        maxLength: 500,
+        default: assistantAiProxyUrl || null,
+      };
+      settingsFields.crmAssistantAllowUserOverride = {
+        type: 'bool',
+        default: assistantAllowUserOverride,
+      };
+      configParams.crmAssistantAiEnabled = { level: 'default' };
+      configParams.crmAssistantAiProxyUrl = { level: 'default' };
+      configParams.crmAssistantAllowUserOverride = { level: 'default' };
+      adminItemList.push({
+        url: '#Admin/crmAssistantSettings',
+        label: 'CRM Assistant AI Proxy',
+        iconClass: 'fas fa-robot',
+        description: 'crmAssistantSettingsDescription',
+        recordView: `custom:views/${kebabModule}/admin/assistant-settings`,
+      });
+      adminLabels['CRM Assistant AI Proxy'] = 'CRM Assistant AI Proxy';
+      adminDescriptions.crmAssistantSettingsDescription =
+        'Configure the organization-wide AI Proxy URL and defaults for all CRM Assistant users.';
+      settingsFieldLabels.crmAssistantAiEnabled = 'Enable AI Proxy for All Users';
+      settingsFieldLabels.crmAssistantAiProxyUrl = 'AI Proxy Base URL';
+      settingsFieldLabels.crmAssistantAllowUserOverride = 'Allow Per-User AI Proxy Override';
+      settingsTooltips.crmAssistantAiEnabled =
+        'Turns on Gemini-powered natural language intent parsing globally for all logged-in users.';
+      settingsTooltips.crmAssistantAiProxyUrl =
+        'Base URL of your EspoProject Studio server (for example https://your-studio-host.example).';
+      settingsTooltips.crmAssistantAllowUserOverride =
+        'When unchecked, every user inherits the admin-configured URL without needing individual setup.';
+    }
+
+    if (enablePersonalApiKeys) {
+      settingsFields.personalApiKeysEnabled = {
+        type: 'bool',
+        default: true,
+      };
+      configParams.personalApiKeysEnabled = { level: 'default' };
+      adminItemList.push({
+        url: '#Admin/personalApiKeys',
+        label: 'Personal API Keys',
+        iconClass: 'fas fa-key',
+        description: 'personalApiKeysDescription',
+        recordView: `custom:views/${kebabModule}/admin/personal-api-keys`,
+      });
+      adminLabels['Personal API Keys'] = 'Personal API Keys';
+      adminDescriptions.personalApiKeysDescription =
+        'Let individual users generate revocable personal API keys scoped to their own identity, Roles, and Teams.';
+      settingsFieldLabels.personalApiKeysEnabled = 'Enable Personal API Keys for Users';
+      settingsTooltips.personalApiKeysEnabled =
+        'When enabled, regular and admin users can create personal X-Api-Key tokens via the navbar key icon.';
+    }
+
+    const sectionLabel = enableCrmAssistant ? 'CRM Assistant' : 'API Access';
+    adminLabels[sectionLabel] = sectionLabel;
+
+    files.push({
+      path: `${basePath}/Resources/metadata/entityDefs/Settings.json`,
+      language: 'json',
+      summary: 'Adds organization-wide settings fields to EspoCRM Settings (stored in config.php).',
+      content: prettyJson({
+        fields: settingsFields,
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/metadata/app/config.json`,
+      language: 'json',
+      summary: 'Exposes extension default settings to logged-in users while keeping edits Admin-only.',
+      content: prettyJson({
+        params: configParams,
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/metadata/app/adminPanel.json`,
+      language: 'json',
+      summary: 'Adds extension settings pages under EspoCRM Administration.',
+      content: prettyJson({
+        crmAssistant: {
+          label: sectionLabel,
+          order: 120,
+          itemList: adminItemList,
+        },
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/i18n/en_US/Admin.json`,
+      language: 'json',
+      summary: 'Labels and descriptions for the extension Administration panel.',
+      content: prettyJson({
+        labels: adminLabels,
+        descriptions: adminDescriptions,
+        keywords: {
+          crmAssistant: 'ai, assistant, gemini, proxy, chat, voice, api, key, token, personal',
+        },
+      }),
+    });
+
+    files.push({
+      path: `${basePath}/Resources/i18n/en_US/Settings.json`,
+      language: 'json',
+      summary: 'Field labels and tooltips for global extension settings.',
+      content: prettyJson({
+        fields: settingsFieldLabels,
+        tooltips: settingsTooltips,
       }),
     });
   }
@@ -2401,7 +3191,7 @@ class AfterInstall
     public function run(Container $container): void
     {
 ${
-  rawConfig.addToNavigationTabs || enableCrmAssistant
+  rawConfig.addToNavigationTabs || enableCrmAssistant || enablePersonalApiKeys
     ? `        $config = $container->getByClass(Config::class);
         $configWriter = $container->getByClass(InjectableFactory::class)
             ->create(ConfigWriter::class);
@@ -2446,13 +3236,30 @@ ${
         }
 `
     : ''
+}${
+  enablePersonalApiKeys
+    ? `
+        if ($config->get('personalApiKeysEnabled') === null) {
+            $configWriter->set('personalApiKeysEnabled', true);
+            $changed = true;
+        }
+`
+    : ''
 }
         if ($changed) {
             $configWriter->save();
         }
 `
     : ''
-}        $container->getByClass(DataManager::class)->rebuild();
+}        $dataManager = $container->getByClass(DataManager::class);
+        $dataManager->rebuild();
+        $dataManager->clearCache();
+        if (method_exists($dataManager, 'updateCacheTimestamp')) {
+            $dataManager->updateCacheTimestamp();
+        }
+        if (method_exists($dataManager, 'updateAppTimestamp')) {
+            $dataManager->updateAppTimestamp();
+        }
     }
 }
 `,
@@ -2525,6 +3332,17 @@ This extension adds two linked entities to your EspoCRM instance:
 3. Click **Timeline** right inside the **${rawConfig.taskLabelPlural}** panel (or click the **Timeline** button on the **${rawConfig.projectLabelPlural}** or **${rawConfig.taskLabelPlural}** list screens) to view the interactive Gantt schedule with milestones, overdue bars, today marker, and launch targets.
 4. Click **Edit** on any task row in the panel to reassign or update status without leaving the ${rawConfig.projectLabelSingular}.
 ${
+  enablePersonalApiKeys
+    ? `
+## Self-Service Personal API Keys (Per User)
+- Every regular or admin user can click the **Key icon** in the EspoCRM top navbar to open **My Personal API Keys**.
+- Create a revocable \`epk_...\` key (optionally scoped to specific entities and given an expiry date). Only a SHA-256 hash is stored in EspoCRM — the raw secret is shown once at creation.
+- Send requests to \`/api/v1/MyApi/me\` or \`/api/v1/MyApi/<Entity>\` (GET, POST, PUT/PATCH, DELETE) with header \`X-Api-Key: epk_...\`.
+- Every call enforces **that user's exact Roles & Teams** and attributes \`createdBy\` / \`modifiedBy\` directly to them.
+- Admins can enable/disable the feature globally or revoke any user's key under **Administration → ${enableCrmAssistant ? 'CRM Assistant' : 'API Access'} → Personal API Keys**.
+`
+    : ''
+}${
   enableCrmAssistant
     ? `
 ## Built-in Role- & ACL-Aware Chat & Voice Assistant
@@ -6708,7 +7526,7 @@ export async function downloadEspoExtensionZip(config: ExtensionConfig): Promise
   const safeSlug = (config.moduleName || 'ProjectManagement')
     .replace(/[^a-zA-Z0-9_-]/g, '-')
     .toLowerCase();
-  const fileName = `espocrm-${safeSlug}-v${config.version || '1.1.0'}.zip`;
+  const fileName = `espocrm-${safeSlug}-v${config.version || '1.8.0'}.zip`;
 
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

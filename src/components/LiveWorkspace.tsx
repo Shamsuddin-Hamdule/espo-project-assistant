@@ -4,9 +4,12 @@ import {
   ArrowUp,
   ArrowUpDown,
   Building2,
+  CalendarDays,
   CalendarRange,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Columns3,
   DollarSign,
@@ -15,8 +18,10 @@ import {
   FolderOpen,
   GripVertical,
   Layers,
+  LayoutGrid,
   Link2,
   List,
+  ListPlus,
   MessageSquare,
   Paperclip,
   Plus,
@@ -78,10 +83,10 @@ interface LiveWorkspaceProps {
   ) => CrmRecord;
 }
 
-type TaskViewMode = 'list' | 'kanban' | 'timeline' | 'member';
+type TaskViewMode = 'list' | 'cards' | 'calendar' | 'kanban' | 'timeline' | 'member';
 type ProjectSectionTab = 'tasks' | 'stream' | 'docs';
 type TaskModalTab = 'details' | 'stream' | 'docs';
-type QuickPreset = 'all' | 'open' | 'completed' | 'overdue';
+type QuickPreset = 'all' | 'open' | 'dueSoon' | 'completed' | 'overdue';
 type SortField = 'name' | 'status' | 'priority' | 'dueDate' | 'estimatedHours';
 type SortDir = 'asc' | 'desc';
 
@@ -118,6 +123,67 @@ function getStatusTextClass(status: string, completedStatus: string): string {
     return 'text-rose-700 font-medium';
   }
   return 'text-slate-600 font-medium';
+}
+
+const WEEK_AHEAD_ISO = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+
+interface ParsedBulkTask {
+  name: string;
+  priority: PriorityLevel;
+  estimatedHours: number;
+  isMilestone: boolean;
+  dueDate: string;
+}
+
+function parseBulkChecklist(raw: string, defaultDueDate: string): ParsedBulkTask[] {
+  const results: ParsedBulkTask[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line) continue;
+    // Strip leading bullets, checkboxes, or numbers
+    line = line.replace(/^(?:[-*•]|\d+[.)])\s*/, '').replace(/^\[[ xX]?\]\s*/, '').trim();
+    if (!line) continue;
+
+    let priority: PriorityLevel = 'Normal';
+    if (/\!(?:urgent|p0|critical)\b/i.test(line)) {
+      priority = 'Urgent';
+      line = line.replace(/\!(?:urgent|p0|critical)\b/ig, '');
+    } else if (/\!(?:high|p1)\b/i.test(line)) {
+      priority = 'High';
+      line = line.replace(/\!(?:high|p1)\b/ig, '');
+    } else if (/\!(?:low|p3)\b/i.test(line)) {
+      priority = 'Low';
+      line = line.replace(/\!(?:low|p3)\b/ig, '');
+    } else if (/\!(?:normal|med|medium|p2)\b/i.test(line)) {
+      priority = 'Normal';
+      line = line.replace(/\!(?:normal|med|medium|p2)\b/ig, '');
+    }
+
+    let isMilestone = false;
+    if (/#milestone\b/i.test(line)) {
+      isMilestone = true;
+      line = line.replace(/#milestone\b/ig, '');
+    }
+
+    let dueDate = defaultDueDate;
+    const dateMatch = line.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    if (dateMatch) {
+      dueDate = dateMatch[1];
+      line = line.replace(dateMatch[0], '');
+    }
+
+    let estimatedHours = isMilestone ? 2 : 4;
+    const hoursMatch = line.match(/\b(\d+(?:\.\d+)?)\s*h(?:rs?|ours?)?\b/i);
+    if (hoursMatch) {
+      estimatedHours = Math.max(0, Number.parseFloat(hoursMatch[1]) || 0);
+      line = line.replace(hoursMatch[0], '');
+    }
+
+    const name = line.replace(/\s+/g, ' ').trim();
+    if (!name) continue;
+    results.push({ name, priority, estimatedHours, isMilestone, dueDate });
+  }
+  return results;
 }
 
 function getPriorityTextClass(priority: PriorityLevel): string {
@@ -169,6 +235,10 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   const [projectTab, setProjectTab] = useState<ProjectSectionTab>('tasks');
   const [taskModalTab, setTaskModalTab] = useState<TaskModalTab>('details');
   const [viewMode, setViewMode] = useState<TaskViewMode>('list');
+  const [calendarCursor, setCalendarCursor] = useState<{ year: number; month: number }>(() => {
+    const [y, m] = TODAY_ISO.split('-').map((n) => Number.parseInt(n, 10));
+    return { year: y || new Date().getFullYear(), month: (m || 1) - 1 };
+  });
   const [quickPreset, setQuickPreset] = useState<QuickPreset>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -211,6 +281,10 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState(PROJECT_TEMPLATES[0]?.id ?? '');
   const [templateProjectName, setTemplateProjectName] = useState('');
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkText, setBulkText] = useState('');
+  const [bulkAssigneeId, setBulkAssigneeId] = useState(teamMembers[0]?.id ?? '');
+  const [bulkDefaultDueDate, setBulkDefaultDueDate] = useState(WEEK_AHEAD_ISO);
 
   // Project form state
   const [prjName, setPrjName] = useState('');
@@ -367,6 +441,12 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
       if (quickPreset === 'open' && t.status === config.completedStatus) return false;
       if (quickPreset === 'completed' && t.status !== config.completedStatus) return false;
       if (
+        quickPreset === 'dueSoon' &&
+        (t.status === config.completedStatus || !t.dueDate || t.dueDate < TODAY_ISO || t.dueDate > WEEK_AHEAD_ISO)
+      ) {
+        return false;
+      }
+      if (
         quickPreset === 'overdue' &&
         (t.status === config.completedStatus || !t.dueDate || t.dueDate >= TODAY_ISO)
       ) {
@@ -520,7 +600,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
     setProjectModalOpen(false);
   };
 
-  const openNewTaskModal = (defaultStatus?: string) => {
+  const openNewTaskModal = (defaultStatus?: string, defaultDueDate?: string) => {
     setEditingTask(null);
     setTaskModalTab('details');
     setTaskStreamInput('');
@@ -529,8 +609,8 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
     setTskStatus(defaultStatus ?? config.taskStatuses[0] ?? 'Not Started');
     setTskPriority('Normal');
     setTskAssigneeId(focusedMemberId ?? teamMembers[0]?.id ?? '');
-    setTskStartDate(activeProject?.startDate || TODAY_ISO);
-    setTskDueDate('2026-12-28');
+    setTskStartDate(defaultDueDate || activeProject?.startDate || TODAY_ISO);
+    setTskDueDate(defaultDueDate || '2026-12-28');
     setTskHours('4');
     setTskLoggedHours('0');
     setTskIsBillable(true);
@@ -1075,11 +1155,24 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                 )}
                 <button
                   type="button"
+                  onClick={() => {
+                    setBulkText('');
+                    setBulkAssigneeId(activeProject.assignedUserId || teamMembers[0]?.id || '');
+                    setBulkDefaultDueDate(WEEK_AHEAD_ISO);
+                    setBulkModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ListPlus className="w-3.5 h-3.5" />
+                  Bulk Add
+                </button>
+                <button
+                  type="button"
                   onClick={() => openNewTaskModal()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add Task
+                  Create {config.taskLabelSingular}
                 </button>
               </div>
             </div>
@@ -1573,7 +1666,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Assign Task
+                  Create {config.taskLabelSingular}
                 </button>
               </form>
             )}
@@ -1594,6 +1687,30 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   >
                     <List className="w-3.5 h-3.5" />
                     List
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('cards')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      viewMode === 'cards'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    Cards
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('calendar')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      viewMode === 'calendar'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <CalendarDays className="w-3.5 h-3.5" />
+                    Calendar
                   </button>
                   <button
                     type="button"
@@ -1639,6 +1756,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                     [
                       { id: 'all', label: 'All' },
                       { id: 'open', label: 'Open' },
+                      { id: 'dueSoon', label: 'Due 7d' },
                       { id: 'completed', label: 'Completed' },
                       { id: 'overdue', label: 'Overdue' },
                     ] as { id: QuickPreset; label: string }[]
@@ -1716,7 +1834,7 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
             </div>
 
             {/* Tasks Content */}
-            {scopedTasks.length === 0 && viewMode !== 'kanban' ? (
+            {scopedTasks.length === 0 && viewMode !== 'kanban' && viewMode !== 'calendar' ? (
               <div className="p-10 text-center">
                 <CheckCircle2 className="w-8 h-8 text-slate-300 mx-auto mb-2.5" />
                 <p className="text-sm font-medium text-slate-800">
@@ -2208,6 +2326,339 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
                   })}
                 </div>
               </div>
+            ) : viewMode === 'cards' ? (
+              <div className="p-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {scopedTasks.map((task) => {
+                    const assignee = memberMap.get(task.assignedUserId);
+                    const done = task.status === config.completedStatus;
+                    const overdue = isTaskOverdue(task);
+                    const prj = focusedMember ? projectMap.get(task.projectId) : undefined;
+                    return (
+                      <div
+                        key={task.id}
+                        className={`group rounded-lg border bg-white p-4 transition-colors flex flex-col justify-between gap-3 hover:border-blue-300 ${
+                          overdue ? 'border-rose-200 bg-rose-50/20' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleTaskComplete(task)}
+                              title={done ? 'Mark incomplete' : 'Mark complete'}
+                              aria-label={done ? `Mark ${task.name} incomplete` : `Mark ${task.name} complete`}
+                              className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                done
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'border-slate-300 hover:border-blue-500 text-transparent'
+                              }`}
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditTaskModal(task)}
+                              className={`flex-1 text-left text-sm font-medium leading-snug hover:text-blue-700 cursor-pointer ${
+                                done ? 'line-through text-slate-400' : 'text-slate-900'
+                              }`}
+                            >
+                              {task.isMilestone && (
+                                <Flag className="w-3.5 h-3.5 inline-block mr-1.5 -mt-0.5 text-amber-600" />
+                              )}
+                              {task.name}
+                            </button>
+                          </div>
+
+                          {prj && (
+                            <p className="text-[11px] text-slate-500 truncate pl-6">
+                              {prj.name}
+                            </p>
+                          )}
+
+                          {task.description && (
+                            <p className="text-xs text-slate-500 line-clamp-2 pl-6">
+                              {task.description}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <select
+                              value={task.status}
+                              onChange={(e) => onUpdateTask(task.id, { status: e.target.value })}
+                              aria-label={`Change status for ${task.name}`}
+                              className={`text-[11px] bg-slate-50 border border-slate-200 rounded px-2 py-1 focus:outline-none focus:border-blue-500 cursor-pointer ${getStatusTextClass(
+                                task.status,
+                                config.completedStatus
+                              )}`}
+                            >
+                              {config.taskStatuses.map((s) => (
+                                <option key={s} value={s} className="text-slate-900 font-normal">
+                                  {s}
+                                </option>
+                              ))}
+                            </select>
+                            <span className={`text-[11px] ${getPriorityTextClass(task.priority)}`}>
+                              {task.priority}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              {assignee ? (
+                                <>
+                                  <Avatar name={assignee.name} src={assignee.avatarUrl} size="sm" />
+                                  <span className="truncate text-slate-700">{assignee.name}</span>
+                                </>
+                              ) : (
+                                <span className="text-slate-400">Unassigned</span>
+                              )}
+                            </span>
+                            <span className="inline-flex items-center gap-2 shrink-0 tabular-nums text-[11px]">
+                              {config.enableTimeTracking !== false && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateTask(task.id, {
+                                      loggedHours: Math.round(((task.loggedHours ?? 0) + 1) * 10) / 10,
+                                    })
+                                  }
+                                  title="Log +1 hour"
+                                  className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-colors cursor-pointer"
+                                >
+                                  +1h
+                                </button>
+                              )}
+                              {task.estimatedHours > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-slate-500">
+                                  <Clock className="w-3 h-3" />
+                                  {task.estimatedHours}h
+                                </span>
+                              )}
+                              <span
+                                className={
+                                  overdue ? 'text-rose-700 font-semibold' : 'text-slate-600'
+                                }
+                              >
+                                {task.dueDate || 'No date'}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : viewMode === 'calendar' ? (
+              (() => {
+                const { year, month } = calendarCursor;
+                const firstDay = new Date(Date.UTC(year, month, 1));
+                const startWeekday = firstDay.getUTCDay();
+                const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+                const monthLabel = firstDay.toLocaleDateString(undefined, {
+                  month: 'long',
+                  year: 'numeric',
+                  timeZone: 'UTC',
+                });
+                const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+
+                const tasksByDay = new Map<string, ProjectTask[]>();
+                const unscheduled: ProjectTask[] = [];
+                for (const t of scopedTasks) {
+                  if (!t.dueDate || !/^\d{4}-\d{2}-\d{2}/.test(t.dueDate)) {
+                    unscheduled.push(t);
+                    continue;
+                  }
+                  const key = t.dueDate.slice(0, 10);
+                  const arr = tasksByDay.get(key) ?? [];
+                  arr.push(t);
+                  tasksByDay.set(key, arr);
+                }
+
+                const monthTaskCount = scopedTasks.filter(
+                  (t) => t.dueDate && t.dueDate.startsWith(monthPrefix)
+                ).length;
+
+                const nearestDated = scopedTasks
+                  .filter((t) => Boolean(t.dueDate && /^\d{4}-\d{2}-\d{2}/.test(t.dueDate)))
+                  .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''))[0];
+
+                const cells: Array<{ iso: string; day: number } | null> = [];
+                for (let i = 0; i < startWeekday; i++) cells.push(null);
+                for (let d = 1; d <= daysInMonth; d++) {
+                  const iso = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+                  cells.push({ iso, day: d });
+                }
+                while (cells.length % 7 !== 0) cells.push(null);
+
+                const goMonth = (delta: number) => {
+                  const next = new Date(Date.UTC(year, month + delta, 1));
+                  setCalendarCursor({ year: next.getUTCFullYear(), month: next.getUTCMonth() });
+                };
+
+                const goToday = () => {
+                  const [y, m] = TODAY_ISO.split('-').map((n) => Number.parseInt(n, 10));
+                  setCalendarCursor({ year: y, month: m - 1 });
+                };
+
+                return (
+                  <div className="p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <h3 className="text-sm font-semibold text-slate-900">{monthLabel}</h3>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {monthTaskCount} {monthTaskCount === 1 ? 'task' : 'tasks'} due
+                        </span>
+                        {monthTaskCount === 0 && nearestDated?.dueDate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const [y, m] = nearestDated.dueDate
+                                .slice(0, 7)
+                                .split('-')
+                                .map((n) => Number.parseInt(n, 10));
+                              if (y && m) setCalendarCursor({ year: y, month: m - 1 });
+                            }}
+                            className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
+                          >
+                            Jump to {nearestDated.dueDate.slice(0, 7)}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => goMonth(-1)}
+                          aria-label="Previous month"
+                          className="p-1.5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={goToday}
+                          className="px-2.5 py-1 text-xs font-medium rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Today
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => goMonth(1)}
+                          aria-label="Next month"
+                          className="p-1.5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="grid grid-cols-7 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                          <div key={d} className="px-2.5 py-2 border-r last:border-r-0 border-slate-200">
+                            {d}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-7">
+                        {cells.map((cell, idx) => {
+                          if (!cell) {
+                            return (
+                              <div
+                                key={`empty-${idx}`}
+                                className="min-h-[104px] bg-slate-50/50 border-b border-r border-slate-100"
+                              />
+                            );
+                          }
+                          const isToday = cell.iso === TODAY_ISO;
+                          const dayTasks = tasksByDay.get(cell.iso) ?? [];
+                          return (
+                            <div
+                              key={cell.iso}
+                              className={`group min-h-[104px] p-1.5 border-b border-r border-slate-100 flex flex-col gap-1 min-w-0 ${
+                                isToday ? 'bg-blue-50/30' : 'bg-white'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`inline-flex items-center justify-center w-6 h-6 text-[11px] font-medium rounded-full tabular-nums ${
+                                    isToday
+                                      ? 'bg-blue-600 text-white'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  {cell.day}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openNewTaskModal(undefined, cell.iso)}
+                                  title={`Add task due ${cell.iso}`}
+                                  aria-label={`Add task due ${cell.iso}`}
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-opacity cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="space-y-1">
+                                {dayTasks.map((t) => {
+                                  const done = t.status === config.completedStatus;
+                                  const overdue = isTaskOverdue(t);
+                                  const tone = done
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 line-through opacity-80'
+                                    : overdue
+                                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                    : t.isMilestone
+                                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                    : 'bg-blue-50 border-blue-200 text-blue-900';
+                                  return (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onClick={() => openEditTaskModal(t)}
+                                      title={`${t.name} · ${t.status}`}
+                                      className={`w-full text-left px-1.5 py-1 rounded border text-[11px] leading-tight truncate hover:brightness-95 transition cursor-pointer ${tone}`}
+                                    >
+                                      {t.isMilestone && (
+                                        <Flag className="w-2.5 h-2.5 inline-block mr-1 -mt-0.5" />
+                                      )}
+                                      {t.name}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {unscheduled.length > 0 && (
+                      <div className="pt-2">
+                        <p className="text-[11px] font-semibold text-slate-500 mb-2">
+                          Unscheduled ({unscheduled.length})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {unscheduled.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => openEditTaskModal(t)}
+                              className="px-2.5 py-1 text-xs rounded border border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-300 hover:bg-blue-50/40 cursor-pointer"
+                            >
+                              {t.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
             ) : viewMode === 'timeline' ? (
               (() => {
                 const DAY_MS = 86400000;
@@ -3604,6 +4055,152 @@ export const LiveWorkspace: React.FC<LiveWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      {/* Bulk Checklist Add Modal */}
+      {bulkModalOpen && activeProject && (() => {
+        const parsedTasks = parseBulkChecklist(bulkText, bulkDefaultDueDate);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bulk-add-title"
+          >
+            <div className="bg-white border border-slate-200 rounded-lg w-full max-w-xl shadow-lg max-h-[90vh] flex flex-col">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+                <div>
+                  <h2 id="bulk-add-title" className="text-base font-semibold text-slate-900">
+                    Bulk Add {config.taskLabelPlural}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Adding directly to <strong className="text-slate-700">{activeProject.name}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  aria-label="Close modal"
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Paste one task per line
+                  </label>
+                  <textarea
+                    value={bulkText}
+                    onChange={(e) => setBulkText(e.target.value)}
+                    rows={6}
+                    placeholder={'- Finalize sitemap !high 2h\n- Design homepage hero !urgent #milestone 2026-12-29\n- QA mobile layout 4h'}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Optional tags: <span className="font-mono">!urgent</span>, <span className="font-mono">!high</span>, <span className="font-mono">!low</span>, <span className="font-mono">#milestone</span>, <span className="font-mono">4h</span>, <span className="font-mono">YYYY-MM-DD</span>
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Default Assignee
+                    </label>
+                    <select
+                      value={bulkAssigneeId}
+                      onChange={(e) => setBulkAssigneeId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none"
+                    >
+                      {teamMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Default Due Date
+                    </label>
+                    <input
+                      type="date"
+                      value={bulkDefaultDueDate}
+                      onChange={(e) => setBulkDefaultDueDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md tabular-nums focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {parsedTasks.length > 0 && (
+                  <div className="border border-slate-200 rounded-md overflow-hidden">
+                    <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600 tabular-nums">
+                      Preview ({parsedTasks.length} {parsedTasks.length === 1 ? 'task' : 'tasks'})
+                    </div>
+                    <ul className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                      {parsedTasks.map((pt, i) => (
+                        <li key={i} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate font-medium text-slate-800">
+                            {pt.isMilestone && (
+                              <Flag className="w-3 h-3 inline-block mr-1 -mt-0.5 text-amber-600" />
+                            )}
+                            {pt.name}
+                          </span>
+                          <span className="flex items-center gap-2 shrink-0 text-[11px] text-slate-500 tabular-nums">
+                            <span className={getPriorityTextClass(pt.priority)}>{pt.priority}</span>
+                            <span>{pt.estimatedHours}h</span>
+                            <span>{pt.dueDate || '—'}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-slate-50/70 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={parsedTasks.length === 0}
+                  onClick={() => {
+                    for (const pt of parsedTasks) {
+                      onCreateTask({
+                        projectId: activeProject.id,
+                        name: pt.name,
+                        status: config.taskStatuses[0] ?? 'Not Started',
+                        priority: pt.priority,
+                        assignedUserId: bulkAssigneeId || teamMembers[0]?.id || '',
+                        startDate: TODAY_ISO,
+                        dueDate: pt.dueDate,
+                        estimatedHours: pt.estimatedHours,
+                        loggedHours: 0,
+                        isBillable: true,
+                        hourlyRate: config.defaultHourlyRate ?? 150,
+                        isMilestone: pt.isMilestone,
+                        description: '',
+                      });
+                    }
+                    setBulkText('');
+                    setBulkModalOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
+                >
+                  <ListPlus className="w-3.5 h-3.5" />
+                  Create {parsedTasks.length || ''} {parsedTasks.length === 1 ? 'Task' : 'Tasks'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

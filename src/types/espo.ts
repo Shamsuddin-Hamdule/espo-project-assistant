@@ -135,6 +135,7 @@ export interface ExtensionConfig {
   enableParentLink: boolean;
   parentEntityTypes: RelatedEntityType[];
   enableCrmAssistant: boolean;
+  enablePersonalApiKeys?: boolean;
   enableMilestones?: boolean;
   enableTimeTracking?: boolean;
   defaultHourlyRate?: number;

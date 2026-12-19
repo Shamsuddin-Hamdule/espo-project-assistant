@@ -18,7 +18,7 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionConfig = {
   taskEntityName: 'ProjectTask',
   taskLabelSingular: 'Project Task',
   taskLabelPlural: 'Project Tasks',
-  version: '1.2.0',
+  version: '1.8.0',
   author: 'EspoProject Studio',
   minEspoVersion: '>=10.0.0',
   description:
@@ -33,6 +33,7 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionConfig = {
   enableParentLink: true,
   parentEntityTypes: ['Account', 'Lead', 'Opportunity', 'Contact', 'Case'],
   enableCrmAssistant: true,
+  enablePersonalApiKeys: true,
   enableMilestones: true,
   enableTimeTracking: true,
   defaultHourlyRate: 150,
