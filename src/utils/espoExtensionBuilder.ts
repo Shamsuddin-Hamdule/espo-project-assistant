@@ -1,6 +1,9 @@
 import JSZip from 'jszip';
 import { ExtensionConfig, GeneratedExtensionFile } from '../types/espo';
-import { buildPersonalApiKeyFiles } from './personalApiKeysBuilder';
+import { buildPersonalApiKeyFiles, getPersonalApiKeyRoutes } from './personalApiKeysBuilder';
+import { buildTeamChatFiles, getTeamChatRoutes } from './teamChatBuilder';
+import { buildPwaFiles, PWA_ICON_FILES } from './pwaBuilder';
+import { buildWebPushFiles, getWebPushRoutes } from './webPushBuilder';
 
 function sanitizeIdentifier(value: string, fallback: string): string {
   const cleaned = value.replace(/[^a-zA-Z0-9]/g, '');
@@ -82,6 +85,10 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
   const enableParentLink = rawConfig.enableParentLink ?? true;
   const enableCrmAssistant = rawConfig.enableCrmAssistant ?? true;
   const enablePersonalApiKeys = rawConfig.enablePersonalApiKeys ?? true;
+  const enableTeamChat = rawConfig.enableTeamChat ?? true;
+  const enablePwaInstall = rawConfig.enablePwaInstall ?? true;
+  const enableWebPush = enablePwaInstall && (rawConfig.enableWebPush ?? true);
+  const pwaAppName = (rawConfig.pwaAppName || 'Parkers CRM').trim() || 'Parkers CRM';
   const enableMilestones = rawConfig.enableMilestones ?? true;
   const enableTimeTracking = rawConfig.enableTimeTracking ?? true;
   const defaultHourlyRate = Number.isFinite(rawConfig.defaultHourlyRate)
@@ -110,7 +117,7 @@ export function buildEspoExtensionFiles(rawConfig: ExtensionConfig): GeneratedEx
     summary: 'Extension package manifest read by EspoCRM Extension Manager during upload.',
     content: prettyJson({
       name: rawConfig.extensionName || 'Project & Task Management',
-      version: rawConfig.version || '1.8.0',
+      version: rawConfig.version || '1.12.0',
       acceptableVersions: [minEspo],
       php: [minPhp],
       releaseDate: new Date().toISOString().slice(0, 10),
@@ -2971,9 +2978,23 @@ ${
   void safeTaskPlural;
 
 
-  // 12d. Global Navbar Chat & Voice Assistant + Personal API Keys inside EspoCRM
-  if (enableCrmAssistant || enablePersonalApiKeys) {
+  // 12d. Global Navbar PWA Install Prompt, Team Chat, Personal API Keys & Chat/Voice Assistant inside EspoCRM
+  if (enableCrmAssistant || enablePersonalApiKeys || enableTeamChat || enablePwaInstall) {
     const navbarItems: Record<string, unknown> = {};
+    if (enablePwaInstall) {
+      navbarItems.pwaInstall = {
+        view: `custom:views/${kebabModule}/site/navbar/pwa-install`,
+        class: 'dropdown',
+        order: 3,
+      };
+    }
+    if (enableTeamChat) {
+      navbarItems.teamChat = {
+        view: `custom:views/${kebabModule}/site/navbar/team-chat`,
+        class: 'dropdown',
+        order: 4,
+      };
+    }
     if (enablePersonalApiKeys) {
       navbarItems.personalApiKeys = {
         view: `custom:views/${kebabModule}/site/navbar/my-api-keys`,
@@ -2993,7 +3014,7 @@ ${
       path: `${basePath}/Resources/metadata/app/clientNavbar.json`,
       language: 'json',
       summary:
-        'Adds enabled navbar tools (Personal API Keys and/or Project Chat & Voice Assistant) to EspoCRM.',
+        'Adds enabled navbar tools (PWA Install App prompt, Team Chat & Groups, Personal API Keys, and/or Project Chat & Voice Assistant) to EspoCRM.',
       content: prettyJson({
         items: navbarItems,
       }),
@@ -3042,12 +3063,63 @@ ${
         moduleName,
         kebabModule,
         basePath,
+        includeRoutes: false,
       })
     );
   }
 
+  if (enableTeamChat) {
+    files.push(
+      ...buildTeamChatFiles({
+        moduleName,
+        kebabModule,
+        basePath,
+        projectEntity,
+        projectLabelSingular: rawConfig.projectLabelSingular || 'Project',
+        taskEntity,
+        taskLabelSingular: rawConfig.taskLabelSingular || 'Project Task',
+        parentEntityTypes: [...parentEntityTypes],
+      })
+    );
+  }
+
+  if (enablePwaInstall) {
+    files.push(
+      ...buildPwaFiles({
+        kebabModule,
+        appName: pwaAppName,
+        enableWebPush,
+      })
+    );
+  }
+
+  if (enableWebPush) {
+    files.push(
+      ...buildWebPushFiles({
+        moduleName,
+        basePath,
+        appName: pwaAppName,
+      })
+    );
+  }
+
+  if (enablePersonalApiKeys || enableTeamChat || enableWebPush) {
+    const mergedRoutes = [
+      ...(enablePersonalApiKeys ? getPersonalApiKeyRoutes(moduleName) : []),
+      ...(enableTeamChat ? getTeamChatRoutes(moduleName) : []),
+      ...(enableWebPush ? getWebPushRoutes(moduleName) : []),
+    ];
+    files.push({
+      path: `${basePath}/Resources/routes.json`,
+      language: 'json',
+      summary:
+        'Registers combined custom API routes for Personal API Keys, Team Chat & Groups, and/or Background Web Push Alerts.',
+      content: prettyJson(mergedRoutes),
+    });
+  }
+
   // 12e. Merged Admin-level Settings, config exposure, adminPanel & i18n
-  if (enableCrmAssistant || enablePersonalApiKeys) {
+  if (enableCrmAssistant || enablePersonalApiKeys || enableTeamChat || enableWebPush) {
     const settingsFields: Record<string, unknown> = {};
     const configParams: Record<string, unknown> = {};
     const adminItemList: Record<string, unknown>[] = [];
@@ -3115,7 +3187,34 @@ ${
         'When enabled, regular and admin users can create personal X-Api-Key tokens via the navbar key icon.';
     }
 
-    const sectionLabel = enableCrmAssistant ? 'CRM Assistant' : 'API Access';
+    if (enableTeamChat) {
+      settingsFields.teamChatEnabled = {
+        type: 'bool',
+        default: true,
+      };
+      configParams.teamChatEnabled = { level: 'default' };
+      adminItemList.push({
+        url: '#Admin/teamChat',
+        label: 'Team Chat & Groups',
+        iconClass: 'fas fa-comments',
+        description: 'teamChatSettingsDescription',
+        recordView: `custom:views/${kebabModule}/admin/team-chat-settings`,
+      });
+      adminLabels['Team Chat & Groups'] = 'Team Chat & Groups';
+      adminDescriptions.teamChatSettingsDescription =
+        'Enable or pause internal 1:1 direct messages and group chats across EspoCRM without external chat tools.';
+      settingsFieldLabels.teamChatEnabled = 'Enable Team Chat & Chat Groups';
+      settingsTooltips.teamChatEnabled =
+        'Allows internal users to chat directly or in groups via the navbar Team Chat icon.';
+    }
+
+    if (enableWebPush) {
+      configParams.webPushVapidPrivatePem = { isInternal: true };
+      configParams.webPushVapidPublicKey = { isInternal: true };
+      configParams.webPushVapidSubject = { isInternal: true };
+    }
+
+    const sectionLabel = enableCrmAssistant ? 'CRM Assistant' : (enableTeamChat ? 'Team Collaboration' : 'API Access');
     adminLabels[sectionLabel] = sectionLabel;
 
     files.push({
@@ -3157,7 +3256,7 @@ ${
         labels: adminLabels,
         descriptions: adminDescriptions,
         keywords: {
-          crmAssistant: 'ai, assistant, gemini, proxy, chat, voice, api, key, token, personal',
+          crmAssistant: 'ai, assistant, gemini, proxy, chat, voice, team, group, message, dm, api, key, token, personal',
         },
       }),
     });
@@ -3191,7 +3290,7 @@ class AfterInstall
     public function run(Container $container): void
     {
 ${
-  rawConfig.addToNavigationTabs || enableCrmAssistant || enablePersonalApiKeys
+  rawConfig.addToNavigationTabs || enableCrmAssistant || enablePersonalApiKeys || enableTeamChat
     ? `        $config = $container->getByClass(Config::class);
         $configWriter = $container->getByClass(InjectableFactory::class)
             ->create(ConfigWriter::class);
@@ -3241,6 +3340,15 @@ ${
     ? `
         if ($config->get('personalApiKeysEnabled') === null) {
             $configWriter->set('personalApiKeysEnabled', true);
+            $changed = true;
+        }
+`
+    : ''
+}${
+  enableTeamChat
+    ? `
+        if ($config->get('teamChatEnabled') === null) {
+            $configWriter->set('teamChatEnabled', true);
             $changed = true;
         }
 `
@@ -7517,6 +7625,21 @@ export async function downloadEspoExtensionZip(config: ExtensionConfig): Promise
     zip.file(file.path, file.content);
   }
 
+  if (config.enablePwaInstall ?? true) {
+    await Promise.all(
+      PWA_ICON_FILES.map(async (iconName) => {
+        try {
+          const response = await fetch(`/${iconName}`);
+          if (!response.ok) return;
+          const buffer = await response.arrayBuffer();
+          zip.file(`files/client/custom/pwa/${iconName}`, buffer);
+        } catch (err) {
+          console.warn(`[EspoPWA] Could not bundle ${iconName}:`, err);
+        }
+      })
+    );
+  }
+
   const blob = await zip.generateAsync({
     type: 'blob',
     compression: 'DEFLATE',
@@ -7526,7 +7649,7 @@ export async function downloadEspoExtensionZip(config: ExtensionConfig): Promise
   const safeSlug = (config.moduleName || 'ProjectManagement')
     .replace(/[^a-zA-Z0-9_-]/g, '-')
     .toLowerCase();
-  const fileName = `espocrm-${safeSlug}-v${config.version || '1.8.0'}.zip`;
+  const fileName = `espocrm-${safeSlug}-v${config.version || '1.12.0'}.zip`;
 
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

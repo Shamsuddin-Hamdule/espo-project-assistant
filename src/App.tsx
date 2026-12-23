@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Cloud, Download, RefreshCw, Wand2 } from 'lucide-react';
+import { Check, Cloud, Download, MessageSquare, RefreshCw, Wand2 } from 'lucide-react';
 import {
   DEFAULT_EXTENSION_CONFIG,
   INITIAL_CRM_RECORDS,
@@ -29,6 +29,9 @@ import { InstallGuide } from './components/InstallGuide';
 import { AssistantDrawer, StudioTab } from './components/AssistantDrawer';
 import { SetupWizardModal } from './components/SetupWizardModal';
 import { WhatsAppConnectModal } from './components/WhatsAppConnectModal';
+import { TeamChatDrawer } from './components/TeamChatDrawer';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 type ActiveTab = StudioTab;
 
@@ -95,7 +98,7 @@ function loadInitialState(): Required<StoredState> {
           'User',
           'Team',
         ]);
-        const minCurrentVersion = '1.8.0';
+        const minCurrentVersion = '1.12.0';
         const parseVer = (v?: string) =>
           String(v || '0.0.0')
             .split('.')
@@ -122,6 +125,10 @@ function loadInitialState(): Required<StoredState> {
           enableParentLink: parsed.config.enableParentLink ?? true,
           enableCrmAssistant: parsed.config.enableCrmAssistant ?? true,
           enablePersonalApiKeys: parsed.config.enablePersonalApiKeys ?? true,
+          enableTeamChat: parsed.config.enableTeamChat ?? true,
+          enablePwaInstall: parsed.config.enablePwaInstall ?? true,
+          pwaAppName: parsed.config.pwaAppName ?? 'Parkers CRM',
+          enableWebPush: parsed.config.enableWebPush ?? true,
           parentEntityTypes:
             Array.isArray(parsed.config.parentEntityTypes) &&
             parsed.config.parentEntityTypes.length > 0
@@ -211,6 +218,8 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [whatsappOpen, setWhatsappOpen] = useState(false);
+  const [teamChatOpen, setTeamChatOpen] = useState(false);
+  const [teamChatUnread, setTeamChatUnread] = useState(2);
   const [syncingQuick, setSyncingQuick] = useState(false);
 
   const showToast = (message: string) => {
@@ -831,6 +840,23 @@ export default function App() {
                 Sync CRM
               </button>
             )}
+            <PWAInstallButton />
+            {(config.enableTeamChat ?? true) && (
+              <button
+                type="button"
+                onClick={() => setTeamChatOpen(true)}
+                title="Open Team Chat & Groups preview"
+                className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
+                Team Chat
+                {teamChatUnread > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center">
+                    {teamChatUnread}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setWizardOpen(true)}
@@ -1026,6 +1052,42 @@ export default function App() {
         onExportZip={handleDownloadZip}
         onOpenWhatsApp={() => setWhatsappOpen(true)}
       />
+
+      {/* Floating Team Chat Trigger (stacked cleanly above the bot FAB) */}
+      {(config.enableTeamChat ?? true) && !teamChatOpen && (
+        <button
+          type="button"
+          onClick={() => setTeamChatOpen(true)}
+          aria-label="Open Team Chat and Groups"
+          className="fixed bottom-[68px] right-5 z-40 inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 text-white text-xs font-semibold rounded-md shadow-lg hover:bg-blue-700 border border-blue-500 transition-colors cursor-pointer"
+        >
+          <MessageSquare className="w-4 h-4" />
+          <span>Team Chat</span>
+          {teamChatUnread > 0 && (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center">
+              {teamChatUnread > 99 ? '99+' : teamChatUnread}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Internal Team Chat & Groups Preview */}
+      <TeamChatDrawer
+        open={teamChatOpen}
+        onClose={() => setTeamChatOpen(false)}
+        teamMembers={teamMembers}
+        projects={projects}
+        tasks={tasks}
+        crmRecords={crmRecords}
+        onUnreadChange={setTeamChatUnread}
+        onJumpToProject={(projectId) => {
+          setActiveTab('workspace');
+          setSelectedProjectId(projectId);
+        }}
+      />
+
+      {/* Offline Connectivity Banner */}
+      <OfflineIndicator />
     </div>
   );
 }

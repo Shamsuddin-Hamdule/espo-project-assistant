@@ -8,12 +8,90 @@ export interface PersonalApiKeysBuildParams {
   moduleName: string;
   kebabModule: string;
   basePath: string;
+  includeRoutes?: boolean;
+}
+
+export function getPersonalApiKeyRoutes(moduleName: string) {
+  return [
+    {
+      route: '/MyApiKeys',
+      method: 'get',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\ListMyKeys`,
+      noAuth: false,
+    },
+    {
+      route: '/MyApiKeys',
+      method: 'post',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\CreateMyKey`,
+      noAuth: false,
+    },
+    {
+      route: '/MyApiKeys/:id/revoke',
+      method: 'post',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\RevokeMyKey`,
+      noAuth: false,
+    },
+    {
+      route: '/MyApiKeys/admin/all',
+      method: 'get',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\AdminListKeys`,
+      noAuth: false,
+    },
+    {
+      route: '/MyApiKeys/admin/settings',
+      method: 'post',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\AdminSaveSettings`,
+      noAuth: false,
+    },
+    {
+      route: '/MyApi/me',
+      method: 'get',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayMe`,
+      noAuth: true,
+    },
+    {
+      route: '/MyApi/:entity',
+      method: 'get',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayList`,
+      noAuth: true,
+    },
+    {
+      route: '/MyApi/:entity',
+      method: 'post',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayCreate`,
+      noAuth: true,
+    },
+    {
+      route: '/MyApi/:entity/:id',
+      method: 'get',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayRead`,
+      noAuth: true,
+    },
+    {
+      route: '/MyApi/:entity/:id',
+      method: 'put',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayUpdate`,
+      noAuth: true,
+    },
+    {
+      route: '/MyApi/:entity/:id',
+      method: 'patch',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayUpdate`,
+      noAuth: true,
+    },
+    {
+      route: '/MyApi/:entity/:id',
+      method: 'delete',
+      actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayDelete`,
+      noAuth: true,
+    },
+  ];
 }
 
 export function buildPersonalApiKeyFiles(
   params: PersonalApiKeysBuildParams
 ): GeneratedExtensionFile[] {
-  const { moduleName, kebabModule, basePath } = params;
+  const { moduleName, kebabModule, basePath, includeRoutes = true } = params;
   const files: GeneratedExtensionFile[] = [];
 
   // 1. Scope metadata (hidden from standard REST CRUD so all access enforces owner/admin checks)
@@ -165,86 +243,15 @@ class PersonalApiKey extends Entity
   });
 
   // 4. routes.json — management routes (authenticated) + Personal API gateway (X-Api-Key authenticated)
-  files.push({
-    path: `${basePath}/Resources/routes.json`,
-    language: 'json',
-    summary:
-      'Registers self-service MyApiKeys management routes and the personal X-Api-Key gateway (/api/v1/MyApi/*).',
-    content: prettyJson([
-      {
-        route: '/MyApiKeys',
-        method: 'get',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\ListMyKeys`,
-        noAuth: false,
-      },
-      {
-        route: '/MyApiKeys',
-        method: 'post',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\CreateMyKey`,
-        noAuth: false,
-      },
-      {
-        route: '/MyApiKeys/:id/revoke',
-        method: 'post',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\RevokeMyKey`,
-        noAuth: false,
-      },
-      {
-        route: '/MyApiKeys/admin/all',
-        method: 'get',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\AdminListKeys`,
-        noAuth: false,
-      },
-      {
-        route: '/MyApiKeys/admin/settings',
-        method: 'post',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\AdminSaveSettings`,
-        noAuth: false,
-      },
-      {
-        route: '/MyApi/me',
-        method: 'get',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayMe`,
-        noAuth: true,
-      },
-      {
-        route: '/MyApi/:entity',
-        method: 'get',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayList`,
-        noAuth: true,
-      },
-      {
-        route: '/MyApi/:entity',
-        method: 'post',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayCreate`,
-        noAuth: true,
-      },
-      {
-        route: '/MyApi/:entity/:id',
-        method: 'get',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayRead`,
-        noAuth: true,
-      },
-      {
-        route: '/MyApi/:entity/:id',
-        method: 'put',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayUpdate`,
-        noAuth: true,
-      },
-      {
-        route: '/MyApi/:entity/:id',
-        method: 'patch',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayUpdate`,
-        noAuth: true,
-      },
-      {
-        route: '/MyApi/:entity/:id',
-        method: 'delete',
-        actionClassName: `Espo\\Modules\\${moduleName}\\Api\\PersonalApiKeys\\GatewayDelete`,
-        noAuth: true,
-      },
-    ]),
-  });
+  if (includeRoutes) {
+    files.push({
+      path: `${basePath}/Resources/routes.json`,
+      language: 'json',
+      summary:
+        'Registers self-service MyApiKeys management routes and the personal X-Api-Key gateway (/api/v1/MyApi/*).',
+      content: prettyJson(getPersonalApiKeyRoutes(moduleName)),
+    });
+  }
 
   // 5. Shared KeyAuthenticator helper
   files.push({
@@ -279,6 +286,10 @@ class KeyAuthenticator
         'PasswordChangeRequest',
         'ActionHistoryRecord',
         'PersonalApiKey',
+        'TeamChatChannel',
+        'TeamChatMember',
+        'TeamChatMessage',
+        'PushSubscription',
         'Role',
         'PortalRole',
         'InboundEmail',

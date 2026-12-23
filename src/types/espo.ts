@@ -136,6 +136,10 @@ export interface ExtensionConfig {
   parentEntityTypes: RelatedEntityType[];
   enableCrmAssistant: boolean;
   enablePersonalApiKeys?: boolean;
+  enableTeamChat?: boolean;
+  enablePwaInstall?: boolean;
+  pwaAppName?: string;
+  enableWebPush?: boolean;
   enableMilestones?: boolean;
   enableTimeTracking?: boolean;
   defaultHourlyRate?: number;

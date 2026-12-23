@@ -606,6 +606,79 @@ export const ExtensionConfigPanel: React.FC<ExtensionConfigPanelProps> = ({
           <label className="flex items-start gap-3 py-2 cursor-pointer">
             <input
               type="checkbox"
+              checked={config.enableTeamChat ?? true}
+              onChange={(e) => update('enableTeamChat', e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>
+              <span className="block text-sm font-medium text-slate-800">
+                Enable Team Chat &amp; Chat Groups inside EspoCRM Navbar
+              </span>
+              <span className="block text-xs text-slate-500">
+                Adds a live chat button with unread badge in the EspoCRM navbar so users can send 1:1 direct messages, create named chat groups linked to {config.projectLabelPlural}, share clickable CRM record links, and reply/edit/delete messages — with zero external chat tools or WebSocket servers required.
+              </span>
+            </span>
+          </label>
+
+          <div className="py-2 space-y-2">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.enablePwaInstall ?? true}
+                onChange={(e) => update('enablePwaInstall', e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>
+                <span className="block text-sm font-medium text-slate-800">
+                  Enable Installable App Prompt (PWA) for Web &amp; Mobile Users
+                </span>
+                <span className="block text-xs text-slate-500">
+                  Adds a Web App Manifest, app icons, a service worker in <span className="font-mono">client/custom/pwa/</span> (never caches <span className="font-mono">/api/</span> calls), an in-CRM <strong>Install App</strong> banner, and iPhone/iPad Safari Add to Home Screen instructions.
+                </span>
+              </span>
+            </label>
+            {(config.enablePwaInstall ?? true) && (
+              <div className="pl-7 space-y-3">
+                <div className="max-w-sm">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    App Name (Launcher &amp; Install Prompt)
+                  </label>
+                  <input
+                    type="text"
+                    value={config.pwaAppName ?? 'Parkers CRM'}
+                    onChange={(e) => update('pwaAppName', e.target.value)}
+                    placeholder="Parkers CRM"
+                    maxLength={32}
+                    className="w-full px-3 py-1.5 text-sm border border-slate-200 rounded-md"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    First 12 characters appear under the home-screen icon.
+                  </p>
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.enableWebPush ?? true}
+                    onChange={(e) => update('enableWebPush', e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>
+                    <span className="block text-xs font-semibold text-slate-800">
+                      Enable Background Push Alerts (rings even when PWA is closed)
+                    </span>
+                    <span className="block text-[11px] text-slate-500">
+                      Sends real encrypted Web Push alerts directly from PHP for new Team Chat messages and EspoCRM notifications (task assignments, mentions, updates) with zero external push service required.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
+          </div>
+
+          <label className="flex items-start gap-3 py-2 cursor-pointer">
+            <input
+              type="checkbox"
               checked={config.enableMilestones ?? true}
               onChange={(e) => update('enableMilestones', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
